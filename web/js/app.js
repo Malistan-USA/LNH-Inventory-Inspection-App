@@ -1,6 +1,7 @@
 // Tiny router: the part after "#" in the URL decides which page to show.
 // e.g. http://127.0.0.1:5000/#/dashboard  ->  pages/dashboard.js
 import { dashboard } from "./pages/dashboard.js";
+import { contacts } from "./pages/contacts.js";
 import { placeholder } from "./pages/placeholder.js";
 
 const routes = {
@@ -9,6 +10,7 @@ const routes = {
   "/specifications": () => placeholder("Specification Library", "Step 4"),
   "/certificates": () => placeholder("Certificate Library", "Step 10"),
   "/history": () => placeholder("Item History", "Step 10"),
+  "/contacts": contacts,
 };
 
 async function render() {

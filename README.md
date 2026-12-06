@@ -21,6 +21,7 @@ The JavaScript pages call the Python backend with `fetch("/api/...")` and get JS
 python3 -m venv .venv            # once
 source .venv/bin/activate        # every new terminal (Windows: .venv\Scripts\activate)
 pip install -r requirements.txt  # once, or when requirements change
+python -m server.seed           # optional: load sample (fictional) data
 python run.py
 ```
 
@@ -30,7 +31,7 @@ Open http://127.0.0.1:5000
 
 1. ~~Mock-up~~
 2. ~~Project setup~~
-3. Database (7 tables)
+3. ~~Database (7 tables)~~
 4. Specification library
 5. New Inspection form
 6. Check engine, Step 1
