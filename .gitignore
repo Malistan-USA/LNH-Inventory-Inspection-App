@@ -1,0 +1,11 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# App data: database and uploaded PDFs/photos (never commit real records)
+data/
+
+# Editor / OS
+.DS_Store
+Thumbs.db
