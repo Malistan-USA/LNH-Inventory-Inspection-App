@@ -9,3 +9,6 @@ data/
 # Editor / OS
 .DS_Store
 Thumbs.db
+
+# Real company documents used for testing (never commit)
+samples/
