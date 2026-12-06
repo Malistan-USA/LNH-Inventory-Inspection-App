@@ -5,12 +5,13 @@ from datetime import datetime
 
 from flask import Blueprint, abort, jsonify, request
 
+from .auth import login_required
 from .db import get_db, rows_to_dicts
 
 api = Blueprint("api", __name__)
 
-TABLES = ["users", "vendors", "buyers", "specifications",
-          "spec_part_numbers", "certificates", "receipts"]
+TABLES = ["users", "vendors", "buyers", "specifications", "spec_approved_parts",
+          "certificates", "packing_slips", "packing_slip_lines", "receipts"]
 
 
 @api.get("/health")
@@ -32,10 +33,10 @@ def db_status():
     return jsonify(counts)
 
 
-# --- Contacts: users, vendors, buyers -------------------------------------
-# These three tables are simple (name + optional email), so one set of
-# functions serves all of them:  GET/POST /api/vendors, /api/buyers, /api/users
-CONTACT_TABLES = {"users": ["name"], "vendors": ["name", "email"], "buyers": ["name", "email"]}
+# --- Contacts: vendors, buyers ---------------------------------------------
+# Both tables are simple (name + email), so one set of functions serves
+# both:  GET/POST /api/vendors and /api/buyers
+CONTACT_TABLES = {"vendors": ["name", "email"], "buyers": ["name", "email"]}
 
 
 def _check_table(table):
@@ -51,6 +52,7 @@ def list_contacts(table):
 
 
 @api.post("/<table>")
+@login_required
 def add_contact(table):
     _check_table(table)
     data = request.get_json(silent=True) or {}

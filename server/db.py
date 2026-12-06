@@ -9,6 +9,7 @@ from pathlib import Path
 from flask import current_app, g
 
 SCHEMA = Path(__file__).with_name("schema.sql")
+SCHEMA_VERSION = 2     # bump when schema.sql changes in a way old databases can't use
 
 
 def connect(db_path):
@@ -32,6 +33,14 @@ def close_db(_error=None):
 
 def init_db(db_path):
     conn = connect(db_path)
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    has_tables = conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table'").fetchone()[0]
+    if has_tables and version < SCHEMA_VERSION:
+        conn.close()
+        raise SystemExit(
+            f"\nThe database at {db_path} uses an older layout (version {version}).\n"
+            "This is a prototype with sample data only: stop the app, delete the 'data' folder,\n"
+            "then run 'python -m server.seed' and start again.\n")
     conn.executescript(SCHEMA.read_text(encoding="utf-8"))
     conn.close()
 

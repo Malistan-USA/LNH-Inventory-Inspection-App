@@ -1,9 +1,13 @@
 -- Receiving Inspection App: database tables (SQLite)
 -- "IF NOT EXISTS" means running this file again never deletes data.
+-- Schema version 2: matches the real specification sheet layout.
 
+-- Inspectors and admins. Admins manage the specification library (PIN required).
 CREATE TABLE IF NOT EXISTS users (
     id          INTEGER PRIMARY KEY,
-    name        TEXT NOT NULL UNIQUE
+    name        TEXT NOT NULL UNIQUE,
+    role        TEXT NOT NULL DEFAULT 'inspector' CHECK (role IN ('inspector', 'admin')),
+    pin_hash    TEXT                                   -- admins only
 );
 
 CREATE TABLE IF NOT EXISTS vendors (
@@ -18,78 +22,159 @@ CREATE TABLE IF NOT EXISTS buyers (
     email       TEXT
 );
 
--- One row per spec VERSION. Old versions stay as history (is_current = 0).
+-- One row per spec REVISION, laid out like the paper Specification Sheet.
+-- status: current (used for inspections) / superseded (older revision) / retired (no longer used)
 CREATE TABLE IF NOT EXISTS specifications (
     id                      INTEGER PRIMARY KEY,
-    lnh_number              TEXT NOT NULL,
-    version                 TEXT NOT NULL,
-    is_current              INTEGER NOT NULL DEFAULT 1,
-    category                TEXT NOT NULL
+    item_number             TEXT NOT NULL,        -- LNH item no., e.g. 55-0037
+    revision                TEXT NOT NULL,        -- Rev. No., e.g. 01
+    status                  TEXT NOT NULL DEFAULT 'current'
+        CHECK (status IN ('current', 'superseded', 'retired')),
+    category                TEXT NOT NULL DEFAULT 'spec_only'
         CHECK (category IN ('non_inspection', 'spec_only', 'spec_cert')),
-    storage_requirement     TEXT,              -- e.g. '2-8 °C'; NULL = N/A
-    label_expiration        INTEGER NOT NULL DEFAULT 0,   -- 1 = required on label
-    label_lot               INTEGER NOT NULL DEFAULT 0,
+    item_description        TEXT,
+    user_department         TEXT,
+    item_type               TEXT,                 -- product_box, product_label, ..., other
+    item_type_other         TEXT,                 -- e.g. 'Suture'
+
+    -- Material handling conditions: Storage (@LNH) and Shipping (while in transit)
+    storage_temperature TEXT, storage_humidity TEXT, storage_light TEXT,
+    storage_duration    TEXT, storage_misc     TEXT,
+    shipping_temperature TEXT, shipping_humidity TEXT, shipping_light TEXT,
+    shipping_duration    TEXT, shipping_misc     TEXT,
+
+    -- Material certification requirements
+    cert_coc                INTEGER NOT NULL DEFAULT 0,
+    cert_coa                INTEGER NOT NULL DEFAULT 0,
+    cert_other              TEXT,                 -- other cert/doc needed
+    cert_required_info      TEXT,                 -- the paragraph from the sheet
+    cert_required_phrases   TEXT NOT NULL DEFAULT '[]',  -- JSON list the app searches the cert for
+    other_docs_needed       TEXT,
+
+    -- Material label & labeling requirements (1 = must be on the label)
+    label_expiration        INTEGER NOT NULL DEFAULT 0,
+    label_desc_exact        INTEGER NOT NULL DEFAULT 0,
+    label_desc_general      INTEGER NOT NULL DEFAULT 0,
+    label_mfr_lot           INTEGER NOT NULL DEFAULT 0,
+    label_mfr_part          INTEGER NOT NULL DEFAULT 0,
+    label_manufacture_date  INTEGER NOT NULL DEFAULT 0,
     label_sterile           INTEGER NOT NULL DEFAULT 0,
-    label_description       INTEGER NOT NULL DEFAULT 0,
-    cert_type               TEXT,              -- e.g. 'CoA', 'CoC'; NULL = no cert
-    cert_required_wording   TEXT,              -- text the cert must contain
-    second_party_required   INTEGER NOT NULL DEFAULT 0,
+    label_other             TEXT,                 -- e.g. '"Sterile" must be on the label'
+
+    graphics_req            TEXT,                 -- drawing / approved_master / na
+    dimensional_req         TEXT,                 -- per_drawing / per_master / na
+    aql                     REAL,                 -- e.g. 10.0 (C=0 sampling plan)
+    special_packaging       TEXT,
+
+    -- Technical/special inspection: 1st party, 2nd party (QC/R&D), 3rd party (outside lab)
+    party1_required INTEGER NOT NULL DEFAULT 0, party1_name TEXT, party1_instructions TEXT,
+    party2_required INTEGER NOT NULL DEFAULT 0, party2_name TEXT, party2_instructions TEXT,
+    party3_required INTEGER NOT NULL DEFAULT 0, party3_name TEXT, party3_instructions TEXT,
+
+    -- Revision log entry for this revision
+    effective_date          TEXT,
+    cco_number              TEXT,
+    revised_by              TEXT,
+    change_summary          TEXT,
+
     pdf_path                TEXT,
     created_at              TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-    UNIQUE (lnh_number, version)
+    created_by              INTEGER REFERENCES users(id),
+    UNIQUE (item_number, revision)
 );
 
--- Approved part numbers under a spec. One spec can list the same item from two vendors.
-CREATE TABLE IF NOT EXISTS spec_part_numbers (
-    id          INTEGER PRIMARY KEY,
-    spec_id     INTEGER NOT NULL REFERENCES specifications(id) ON DELETE CASCADE,
-    part_number TEXT NOT NULL,
-    vendor_id   INTEGER REFERENCES vendors(id),
-    UNIQUE (spec_id, part_number, vendor_id)
+-- Approved manufacturer info: one spec can list the same item from several manufacturers.
+-- match_prefix = 1 means the part # on the item/cert may have extra characters after it
+-- (e.g. VCP214 + 2-digit production code = VCP21407).
+CREATE TABLE IF NOT EXISTS spec_approved_parts (
+    id              INTEGER PRIMARY KEY,
+    spec_id         INTEGER NOT NULL REFERENCES specifications(id) ON DELETE CASCADE,
+    manufacturer    TEXT NOT NULL,
+    mfr_part_number TEXT NOT NULL,
+    package_size    TEXT,
+    revision_level  TEXT,
+    match_prefix    INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (spec_id, manufacturer, mfr_part_number)
 );
 
--- Lot-based certificate library: one approved cert per part + lot, reused when the lot returns.
+-- Lot-based certificate library: one cert per part + lot, reused when the lot returns.
 CREATE TABLE IF NOT EXISTS certificates (
     id          INTEGER PRIMARY KEY,
     part_number TEXT NOT NULL,
     lot_number  TEXT NOT NULL,
-    vendor_id   INTEGER REFERENCES vendors(id),
-    spec_id     INTEGER REFERENCES specifications(id),   -- spec version it was checked against
+    cert_type   TEXT,                              -- CoA / CoC / other
+    spec_id     INTEGER REFERENCES specifications(id),
     pdf_path    TEXT,
-    approved_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    uploaded_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    uploaded_by INTEGER REFERENCES users(id),
     UNIQUE (part_number, lot_number)
 );
 
--- One inspection of one line item.
+-- One uploaded packing slip PDF (may hold several lines / pages).
+CREATE TABLE IF NOT EXISTS packing_slips (
+    id              INTEGER PRIMARY KEY,
+    po_number       TEXT NOT NULL,
+    vendor_id       INTEGER REFERENCES vendors(id),
+    order_number    TEXT,
+    invoice_number  TEXT,
+    pdf_path        TEXT,
+    raw_text        TEXT,                          -- text read from the PDF
+    uploaded_at     TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    uploaded_by     INTEGER REFERENCES users(id)
+);
+
+CREATE TABLE IF NOT EXISTS packing_slip_lines (
+    id                  INTEGER PRIMARY KEY,
+    packing_slip_id     INTEGER NOT NULL REFERENCES packing_slips(id) ON DELETE CASCADE,
+    line_number         TEXT,
+    vendor_item_number  TEXT,                      -- e.g. McKesson item #
+    mfr_number          TEXT,                      -- manufacturer / NDC number
+    cust_item_number    TEXT,                      -- our LNH item #
+    description         TEXT,
+    uom                 TEXT,
+    qty_ordered         INTEGER,
+    qty_shipped         INTEGER,
+    qty_to_follow       INTEGER
+);
+
+-- One inspection of one item: what the inspector saw + the app's results.
 CREATE TABLE IF NOT EXISTS receipts (
     id                  INTEGER PRIMARY KEY,
     created_at          TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
     user_id             INTEGER REFERENCES users(id),
+    -- typed by the inspector from the physical item
     po_number           TEXT NOT NULL,
     part_number         TEXT NOT NULL,
     lot_number          TEXT,
-    slip_qty            INTEGER,
-    received_qty        INTEGER,
-    expiration_date     TEXT,                  -- 'YYYY-MM-DD'; NULL = no expiration
-    lnh_number          TEXT,
+    physical_qty        INTEGER,
+    expiration_date     TEXT,                      -- 'YYYY-MM-DD'; NULL = none
+    manufacture_date    TEXT,                      -- optional
+    sterile             TEXT CHECK (sterile IN ('yes', 'no', 'na')),
+    damaged             INTEGER NOT NULL DEFAULT 0,
+    photo_paths         TEXT NOT NULL DEFAULT '[]',
+    notes               TEXT,
+    -- found automatically by the app
     spec_id             INTEGER REFERENCES specifications(id),
+    certificate_id      INTEGER REFERENCES certificates(id),
+    packing_slip_line_id INTEGER REFERENCES packing_slip_lines(id),
     vendor_id           INTEGER REFERENCES vendors(id),
     buyer_id            INTEGER REFERENCES buyers(id),
-    packing_slip_path   TEXT,
-    photo_paths         TEXT NOT NULL DEFAULT '[]',   -- JSON list of file paths
-    certificate_id      INTEGER REFERENCES certificates(id),
+    -- results
     check_results       TEXT NOT NULL DEFAULT '[]',   -- JSON list of {check, result, detail}
     status              TEXT NOT NULL DEFAULT 'in_progress'
         CHECK (status IN ('in_progress', 'passed', 'discrepancy',
                           'hold_capa', 'hold_second_party')),
-    discrepancy_type    TEXT,                  -- damaged / expired / over-ship / short-ship / miss-ship
+    discrepancy_type    TEXT,
     capa_number         TEXT,
-    second_party_result TEXT,
-    notes               TEXT
+    second_party_result TEXT
 );
 
+CREATE INDEX IF NOT EXISTS idx_spec_item       ON specifications(item_number);
+CREATE INDEX IF NOT EXISTS idx_parts_number    ON spec_approved_parts(mfr_part_number);
+CREATE INDEX IF NOT EXISTS idx_slips_po        ON packing_slips(po_number);
 CREATE INDEX IF NOT EXISTS idx_receipts_part   ON receipts(part_number);
 CREATE INDEX IF NOT EXISTS idx_receipts_lot    ON receipts(lot_number);
 CREATE INDEX IF NOT EXISTS idx_receipts_po     ON receipts(po_number);
 CREATE INDEX IF NOT EXISTS idx_receipts_status ON receipts(status);
-CREATE INDEX IF NOT EXISTS idx_spn_part        ON spec_part_numbers(part_number);
+
+PRAGMA user_version = 2;

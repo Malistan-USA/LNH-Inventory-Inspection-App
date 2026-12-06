@@ -9,7 +9,7 @@ export async function apiGet(path) {
   return handle(await fetch(`/api${path}`));
 }
 
-export async function apiPost(path, data) {
+export async function apiPost(path, data = {}) {
   return handle(await fetch(`/api${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -17,8 +17,27 @@ export async function apiPost(path, data) {
   }));
 }
 
+export async function apiDelete(path) {
+  return handle(await fetch(`/api${path}`, { method: "DELETE" }));
+}
+
+// For forms with files: JSON goes in the "data" field, files in their own fields.
+export async function apiSendForm(method, path, data, files = {}) {
+  const form = new FormData();
+  form.append("data", JSON.stringify(data));
+  for (const [name, file] of Object.entries(files)) if (file) form.append(name, file);
+  return handle(await fetch(`/api${path}`, { method, body: form }));
+}
+
 // Escape text before putting it into innerHTML (stops names like "<b>" breaking the page)
 export function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+// Build a DOM element from an HTML string
+export function html(markup) {
+  const t = document.createElement("template");
+  t.innerHTML = markup.trim();
+  return t.content.firstElementChild;
 }

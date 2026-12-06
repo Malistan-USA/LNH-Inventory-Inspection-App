@@ -15,6 +15,12 @@ Outlook email draft. Runs on one PC, offline.
 
 The JavaScript pages call the Python backend with `fetch("/api/...")` and get JSON back.
 
+## Roles
+
+- **Admin**: manages the specification library (add, new revision, edit, retire, delete). Signs in with a PIN.
+- **Inspector**: enters what they see on the item, uploads the packing slip and photo; the app finds the
+  spec, certificate and packing slip in the database and runs every check.
+
 ## Run it
 
 ```bash
@@ -22,17 +28,26 @@ python3 -m venv .venv            # once
 source .venv/bin/activate        # every new terminal (Windows: .venv\Scripts\activate)
 pip install -r requirements.txt  # once, or when requirements change
 python -m server.seed           # optional: load sample (fictional) data
+                                 # sign in as 'Admin' (PIN 1234) or 'Inspector A'
 python run.py
 ```
 
 Open http://127.0.0.1:5000
+
+If the app says the database uses an older layout: stop it, delete the `data` folder,
+run `python -m server.seed` again and restart (prototype only, sample data).
+
+## Check a real PDF
+
+`python tools/check_pdf.py samples/` tells whether each PDF is a fillable form, a text PDF or a scan.
+Put real documents in `samples/` (never committed).
 
 ## Build plan
 
 1. ~~Mock-up~~
 2. ~~Project setup~~
 3. ~~Database (7 tables)~~
-4. Specification library
+4. ~~Specification library (admin: add, revise, edit, retire, delete)~~
 5. New Inspection form
 6. Check engine, Step 1
 7. Check engine, Step 2
