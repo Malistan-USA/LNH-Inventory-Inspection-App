@@ -6,6 +6,7 @@ export async function login(onDone) {
   const el = html(`<section class="login">
     <div class="card">
       <h1>Sign in</h1>
+      <p class="muted small" style="margin-bottom:16px">Inspectors choose their name. Admins also enter their PIN.</p>
       <form>
         <label>Name
           <select name="user_id" required>

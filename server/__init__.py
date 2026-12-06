@@ -11,7 +11,9 @@ from flask import Flask, send_from_directory
 
 from .api import api
 from .auth import auth
+from .certs import certs
 from .db import close_db, init_db
+from .receipts import receipts
 from .specs import specs
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -44,6 +46,8 @@ def create_app():
     # JSON endpoints, all under /api
     app.register_blueprint(auth, url_prefix="/api/auth")
     app.register_blueprint(specs, url_prefix="/api/specs")
+    app.register_blueprint(receipts, url_prefix="/api/receipts")
+    app.register_blueprint(certs, url_prefix="/api/certificates")
     app.register_blueprint(api, url_prefix="/api")
 
     # Everything else is the JavaScript front end in web/

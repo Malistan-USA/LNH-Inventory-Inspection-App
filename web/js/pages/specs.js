@@ -37,7 +37,7 @@ export async function specList() {
           <td><b>${esc(s.item_number)}</b></td><td>${esc(s.revision)}</td>
           <td>${esc(s.item_description)}</td><td>${esc(CATEGORIES[s.category])}</td>
           <td>${esc(s.parts)}</td><td>${STATUS_BADGE[s.status]}</td>
-          <td>${s.has_pdf ? "📄" : ""}</td></tr>`).join("")
+          <td>${s.has_pdf ? '<span class="badge muted">PDF</span>' : ""}</td></tr>`).join("")
       : `<tr><td colspan="7" class="muted">No specifications found</td></tr>`;
   }
 

@@ -1,6 +1,6 @@
 -- Receiving Inspection App: database tables (SQLite)
 -- "IF NOT EXISTS" means running this file again never deletes data.
--- Schema version 2: matches the real specification sheet layout.
+-- Schema version 3: matches the real specification sheet layout + inspection flow.
 
 -- Inspectors and admins. Admins manage the specification library (PIN required).
 CREATE TABLE IF NOT EXISTS users (
@@ -97,7 +97,8 @@ CREATE TABLE IF NOT EXISTS spec_approved_parts (
     UNIQUE (spec_id, manufacturer, mfr_part_number)
 );
 
--- Lot-based certificate library: one cert per part + lot, reused when the lot returns.
+-- Lot-based certificate library: one approved cert per part + lot, reused when the lot returns.
+-- A cert is added here when it passes the certificate check (or an inspector/admin uploads it directly).
 CREATE TABLE IF NOT EXISTS certificates (
     id          INTEGER PRIMARY KEY,
     part_number TEXT NOT NULL,
@@ -105,76 +106,78 @@ CREATE TABLE IF NOT EXISTS certificates (
     cert_type   TEXT,                              -- CoA / CoC / other
     spec_id     INTEGER REFERENCES specifications(id),
     pdf_path    TEXT,
+    raw_text    TEXT,                              -- text read from the PDF
+    source      TEXT,                              -- 'inspection #12' or 'library upload'
     uploaded_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
     uploaded_by INTEGER REFERENCES users(id),
     UNIQUE (part_number, lot_number)
 );
 
--- One uploaded packing slip PDF (may hold several lines / pages).
+-- One uploaded packing slip PDF. Found again by PO number, so it is uploaded once per PO.
 CREATE TABLE IF NOT EXISTS packing_slips (
     id              INTEGER PRIMARY KEY,
     po_number       TEXT NOT NULL,
-    vendor_id       INTEGER REFERENCES vendors(id),
-    order_number    TEXT,
-    invoice_number  TEXT,
     pdf_path        TEXT,
-    raw_text        TEXT,                          -- text read from the PDF
+    raw_text        TEXT,                          -- text read from the PDF ('' for scans)
+    has_text        INTEGER NOT NULL DEFAULT 0,
     uploaded_at     TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
     uploaded_by     INTEGER REFERENCES users(id)
-);
-
-CREATE TABLE IF NOT EXISTS packing_slip_lines (
-    id                  INTEGER PRIMARY KEY,
-    packing_slip_id     INTEGER NOT NULL REFERENCES packing_slips(id) ON DELETE CASCADE,
-    line_number         TEXT,
-    vendor_item_number  TEXT,                      -- e.g. McKesson item #
-    mfr_number          TEXT,                      -- manufacturer / NDC number
-    cust_item_number    TEXT,                      -- our LNH item #
-    description         TEXT,
-    uom                 TEXT,
-    qty_ordered         INTEGER,
-    qty_shipped         INTEGER,
-    qty_to_follow       INTEGER
 );
 
 -- One inspection of one item: what the inspector saw + the app's results.
 CREATE TABLE IF NOT EXISTS receipts (
     id                  INTEGER PRIMARY KEY,
     created_at          TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    updated_at          TEXT,
     user_id             INTEGER REFERENCES users(id),
+
     -- typed by the inspector from the physical item
     po_number           TEXT NOT NULL,
     part_number         TEXT NOT NULL,
     lot_number          TEXT,
     physical_qty        INTEGER,
-    expiration_date     TEXT,                      -- 'YYYY-MM-DD'; NULL = none
+    expiration_date     TEXT,                      -- 'YYYY-MM-DD'; NULL = none on the item
     manufacture_date    TEXT,                      -- optional
     sterile             TEXT CHECK (sterile IN ('yes', 'no', 'na')),
     damaged             INTEGER NOT NULL DEFAULT 0,
-    photo_paths         TEXT NOT NULL DEFAULT '[]',
+    handling_ok         INTEGER,                   -- received in the spec's handling conditions
+    label_desc_ok       INTEGER,                   -- label description matches the spec
+    label_other_ok      INTEGER,                   -- spec's "other label info" is present
+    slip_qty_ordered    INTEGER,                   -- from the packing slip line
+    slip_qty_shipped    INTEGER,
     notes               TEXT,
+
+    -- files
+    photo_path          TEXT,
+    photo_hash          TEXT,                      -- perceptual hash for photo comparison
+    cert_upload_path    TEXT,                      -- cert uploaded with this inspection (new lot)
+
     -- found automatically by the app
     spec_id             INTEGER REFERENCES specifications(id),
     certificate_id      INTEGER REFERENCES certificates(id),
-    packing_slip_line_id INTEGER REFERENCES packing_slip_lines(id),
+    packing_slip_id     INTEGER REFERENCES packing_slips(id),
     vendor_id           INTEGER REFERENCES vendors(id),
     buyer_id            INTEGER REFERENCES buyers(id),
+
     -- results
-    check_results       TEXT NOT NULL DEFAULT '[]',   -- JSON list of {check, result, detail}
+    check_results       TEXT NOT NULL DEFAULT '[]',   -- JSON list of {key, step, name, result, detail}
+    confirmations       TEXT NOT NULL DEFAULT '{}',   -- JSON {check key: true (accept) / false (reject)}
     status              TEXT NOT NULL DEFAULT 'in_progress'
-        CHECK (status IN ('in_progress', 'passed', 'discrepancy',
-                          'hold_capa', 'hold_second_party')),
+        CHECK (status IN ('in_progress', 'needs_confirmation', 'passed', 'discrepancy',
+                          'hold_capa', 'hold_certificate', 'hold_second_party')),
     discrepancy_type    TEXT,
     capa_number         TEXT,
-    second_party_result TEXT
+    second_party_result TEXT CHECK (second_party_result IN ('pass', 'fail')),
+    second_party_notes  TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_spec_item       ON specifications(item_number);
 CREATE INDEX IF NOT EXISTS idx_parts_number    ON spec_approved_parts(mfr_part_number);
 CREATE INDEX IF NOT EXISTS idx_slips_po        ON packing_slips(po_number);
+CREATE INDEX IF NOT EXISTS idx_receipts_date   ON receipts(created_at);
 CREATE INDEX IF NOT EXISTS idx_receipts_part   ON receipts(part_number);
 CREATE INDEX IF NOT EXISTS idx_receipts_lot    ON receipts(lot_number);
 CREATE INDEX IF NOT EXISTS idx_receipts_po     ON receipts(po_number);
 CREATE INDEX IF NOT EXISTS idx_receipts_status ON receipts(status);
 
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;

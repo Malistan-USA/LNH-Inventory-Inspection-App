@@ -1,23 +1,28 @@
-"""Fill the database with SAMPLE data (fictional names and numbers) for testing.
+"""Fill the database with SAMPLE data (fictional names, numbers and documents) for testing and demos.
 
-Run:  python -m server.seed
-Safe to run more than once: existing rows are skipped.
+Run:  python -m server.seed            sample users, contacts, specs + demo inspections
+      python -m server.seed --no-demo  everything except the demo inspections
+
+Safe to run more than once: existing rows are skipped; demo inspections are only added
+when there are no inspections yet.
 
 Sample sign-in:  'Admin' with PIN 1234,  or 'Inspector A' / 'Inspector B' (no PIN)
 """
+import io
 import json
+import sys
+from datetime import date, timedelta
 
 from werkzeug.security import generate_password_hash
 
-from server import DATA_DIR
+from server import DATA_DIR, create_app
+from server import demo_docs as docs
 from server.db import connect, init_db
 
 DB_PATH = DATA_DIR / "inspection.db"
 
 
-def seed():
-    DATA_DIR.mkdir(exist_ok=True)
-    init_db(DB_PATH)
+def base_data():
     db = connect(DB_PATH)
     ins = "INSERT OR IGNORE INTO"
 
@@ -26,47 +31,157 @@ def seed():
     db.executemany(f"{ins} users (name, role) VALUES (?, 'inspector')",
                    [("Inspector A",), ("Inspector B",)])
     db.executemany(f"{ins} vendors (name, email) VALUES (?, ?)", [
-        ("Sample Distributor", "orders@distributor.example"),
-        ("Sample Vendor Two", "quality@vendor-two.example"),
+        ("Sample Medical Distributor", "orders@distributor.example"),
+        ("Sample Lab Supply", "quality@labsupply.example"),
     ])
     db.executemany(f"{ins} buyers (name, email) VALUES (?, ?)", [
         ("Sample Buyer", "buyer@company.example"),
+        ("Second Buyer", "buyer2@company.example"),
     ])
 
-    # A spec like the real sheet: sterile item, CoA required, prefix part match, AQL 10.0
-    db.execute(f"""{ins} specifications
-        (item_number, revision, category, item_description, user_department,
-         item_type, item_type_other,
-         cert_coa, cert_required_info, cert_required_phrases,
-         label_expiration, label_mfr_lot, label_mfr_part, label_desc_general, label_sterile,
-         label_other, graphics_req, dimensional_req, aql, special_packaging,
-         effective_date, cco_number, revised_by, change_summary)
-        VALUES ('90-0001', '01', 'spec_cert', 'Sample sterile item, 10 per box', 'DEPT',
-                'other', 'Sample item',
-                1, 'Part number and lot number, and: Tests=Pass. Conclusion: Accepted.', ?,
-                1, 1, 1, 1, 1,
-                '"Sterile" must be on the label', 'na', 'na', 10.0,
-                'Packaged to prevent damage during shipment',
-                '2026-01-15', 'CCO-0001', 'Sample Admin', 'New spec sheet')""",
-               (json.dumps(["Tests=Pass", "Accepted"]),))
-    spec_id = db.execute("SELECT id FROM specifications WHERE item_number='90-0001'").fetchone()[0]
-    db.executemany(f"""{ins} spec_approved_parts
-        (spec_id, manufacturer, mfr_part_number, package_size, match_prefix) VALUES (?, ?, ?, ?, ?)""",
-        [(spec_id, "Sample Manufacturer A", "SMP100", "10/box", 1),
-         (spec_id, "Sample Manufacturer B", "XB-2000", "10/box", 0)])
+    def spec(values, parts):
+        cols = ", ".join(values)
+        db.execute(f"{ins} specifications ({cols}) VALUES ({', '.join('?' * len(values))})", list(values.values()))
+        sid = db.execute("SELECT id FROM specifications WHERE item_number = ? AND revision = ?",
+                         (values["item_number"], values["revision"])).fetchone()[0]
+        db.executemany(f"""{ins} spec_approved_parts
+            (spec_id, manufacturer, mfr_part_number, package_size, match_prefix) VALUES (?, ?, ?, ?, ?)""",
+            [(sid, *p) for p in parts])
 
-    # A non-inspection item
-    db.execute(f"""{ins} specifications (item_number, revision, category, item_description)
-                   VALUES ('90-0002', '00', 'non_inspection', 'Sample non-inspection item')""")
-    spec2 = db.execute("SELECT id FROM specifications WHERE item_number='90-0002'").fetchone()[0]
-    db.execute(f"""{ins} spec_approved_parts (spec_id, manufacturer, mfr_part_number)
-                   VALUES (?, 'Sample Manufacturer A', 'GEN-55')""", (spec2,))
+    # Like the real sheet: sterile item, CoA required, part # may carry a production code, AQL 10.0
+    spec(dict(item_number="90-0001", revision="01", category="spec_cert",
+              item_description="Sample sterile item, 10 per box", user_department="DEPT",
+              item_type="other", item_type_other="Sample item", storage_temperature="15-30 °C",
+              cert_coa=1, cert_required_info="Part number and lot number, and: Tests=Pass. Conclusion: Accepted.",
+              cert_required_phrases=json.dumps(["Tests=Pass", "Accepted"]),
+              label_expiration=1, label_mfr_lot=1, label_mfr_part=1, label_desc_general=1, label_sterile=1,
+              label_other='"Sterile" must be on the label', graphics_req="na", dimensional_req="na", aql=10.0,
+              special_packaging="Packaged to prevent damage during shipment",
+              effective_date="2026-01-15", cco_number="CCO-0001", revised_by="Sample Admin",
+              change_summary="Sample spec sheet"),
+         [("Sample Manufacturer A", "SMP100", "10/box", 1), ("Sample Manufacturer B", "XB-2000", "10/box", 0)])
+
+    spec(dict(item_number="90-0002", revision="00", category="non_inspection",
+              item_description="Sample non-inspection item (gloves)"),
+         [("Sample Manufacturer A", "GEN-55", "100/box", 0)])
+
+    spec(dict(item_number="90-0003", revision="02", category="spec_only",
+              item_description="Sample reagent, refrigerated", item_type="chemical",
+              storage_temperature="2-8 °C", shipping_temperature="Cold pack, 2-8 °C",
+              label_expiration=1, label_mfr_lot=1, label_desc_general=1,
+              party2_required=1, party2_name="QC Lab", party2_instructions="Sample test per QC method",
+              effective_date="2026-03-01", cco_number="CCO-0002", revised_by="Sample Admin",
+              change_summary="Added 2nd party testing"),
+         [("Sample Manufacturer C", "QC-77", "1 L", 0)])
 
     db.commit()
     db.close()
+
+
+def demo_inspections():
+    app = create_app()
+    c = app.test_client()
+    db = connect(DB_PATH)
+    if db.execute("SELECT COUNT(*) FROM receipts").fetchone()[0]:
+        print("Inspections already exist - demo inspections skipped.")
+        return
+    users = {r["name"]: r["id"] for r in db.execute("SELECT id, name FROM users")}
+    vendor = db.execute("SELECT id FROM vendors ORDER BY id LIMIT 1").fetchone()[0]
+    buyer = db.execute("SELECT id FROM buyers ORDER BY id LIMIT 1").fetchone()[0]
+    db.close()
+    c.post("/api/auth/login", json={"user_id": users["Inspector A"]})
+
+    today = date.today()
+    in_months = lambda m: (today + timedelta(days=30 * m)).isoformat()
+
+    def inspect(data, slip=None, photo=None, cert=None):
+        files = {}
+        if slip:
+            files["packing_slip"] = (io.BytesIO(slip), "packing-slip.pdf")
+        if photo:
+            files["photo"] = (io.BytesIO(photo), "photo.jpg")
+        if cert:
+            files["certificate"] = (io.BytesIO(cert), "certificate.pdf")
+        data = {"vendor_id": vendor, "buyer_id": buyer, **data}
+        r = c.post("/api/receipts", data={"data": json.dumps(data), **files}, content_type="multipart/form-data")
+        body = r.get_json()
+        print(f"  #{body.get('id', '?'):<3} {data['part_number']:<10} -> {body.get('status', body)}")
+        return body
+
+    good_cert = lambda part, lot: docs.certificate(part, lot, ["Tests=Pass", "Conclusion: Accepted"])
+    sterile_item = dict(sterile="yes", handling_ok=True, label_desc_ok=True, label_other_ok=True)
+
+    # 1. New lot, everything correct -> Passed (certificate is checked and stored)
+    inspect(dict(po_number="4500000101", part_number="SMP10007", lot_number="L1001", physical_qty=10,
+                 expiration_date=in_months(18), slip_qty_ordered=10, slip_qty_shipped=10, **sterile_item),
+            slip=docs.packing_slip("4500000101", [(10, "7700101", "SMP10007", 10, "BX", 10,
+                                                   "SAMPLE STERILE ITEM 10/BX", "90-0001")]),
+            photo=docs.photo("box", 1), cert=good_cert("SMP10007", "L1001"))
+
+    # 2. Same lot again -> certificate reused, photo matches -> Passed; slip shows a backorder
+    inspect(dict(po_number="4500000102", part_number="SMP10007", lot_number="L1001", physical_qty=10,
+                 expiration_date=in_months(18), slip_qty_ordered=12, slip_qty_shipped=10, **sterile_item),
+            slip=docs.packing_slip("4500000102", [(10, "7700101", "SMP10007", 12, "BX", 10,
+                                                   "SAMPLE STERILE ITEM 10/BX", "90-0001")]),
+            photo=docs.photo("box", 2))
+
+    # 3. Short-ship -> Discrepancy (report + email draft)
+    inspect(dict(po_number="4500000103", part_number="XB-2000", lot_number="B2002", physical_qty=8,
+                 expiration_date=in_months(12), slip_qty_ordered=10, slip_qty_shipped=10, **sterile_item),
+            slip=docs.packing_slip("4500000103", [(20, "7700202", "XB-2000", 10, "BX", 10,
+                                                   "SAMPLE STERILE ITEM B 10/BX", "90-0001")]),
+            photo=docs.photo("box", 3), cert=good_cert("XB-2000", "B2002"))
+
+    # 4. Certificate is missing the required wording -> CAPA hold, CAPA number entered
+    r = inspect(dict(po_number="4500000104", part_number="SMP10012", lot_number="L1003", physical_qty=5,
+                     expiration_date=in_months(20), slip_qty_ordered=5, slip_qty_shipped=5, **sterile_item),
+                slip=docs.packing_slip("4500000104", [(10, "7700101", "SMP10012", 5, "BX", 5,
+                                                       "SAMPLE STERILE ITEM 10/BX", "90-0001")]),
+                photo=docs.photo("box", 4), cert=docs.certificate("SMP10012", "L1003", ["Tests=Pass"]))
+    if r.get("id"):
+        c.post(f"/api/receipts/{r['id']}/capa", json={"capa_number": "CAPA-2026-014"})
+
+    # 5. Refrigerated reagent that needs 2nd-party testing -> On hold: second party
+    inspect(dict(po_number="4500000105", part_number="QC-77", lot_number="R5501", physical_qty=4,
+                 expiration_date=in_months(9), slip_qty_ordered=4, slip_qty_shipped=4,
+                 handling_ok=True, label_desc_ok=True),
+            slip=docs.packing_slip("4500000105", [(10, "8800707", "QC-77", 4, "EA", 4,
+                                                   "SAMPLE REAGENT 1L", "90-0003")], vendor="SAMPLE LAB SUPPLY"),
+            photo=docs.photo("bottle", 5))
+
+    # 6. Short-dated and the photo looks different -> Needs confirmation
+    inspect(dict(po_number="4500000106", part_number="SMP10007", lot_number="L1001", physical_qty=10,
+                 expiration_date=in_months(1), slip_qty_ordered=10, slip_qty_shipped=10, **sterile_item),
+            slip=docs.packing_slip("4500000106", [(10, "7700101", "SMP10007", 10, "BX", 10,
+                                                   "SAMPLE STERILE ITEM 10/BX", "90-0001")]),
+            photo=docs.photo("pouch", 6))
+
+    # 8. New lot arrived without its certificate -> On hold: waiting for certificate
+    #    (ask the vendor with the email draft, then upload the PDF on the inspection page)
+    inspect(dict(po_number="4500000108", part_number="XB-2000", lot_number="B2010", physical_qty=10,
+                 expiration_date=in_months(16), slip_qty_ordered=10, slip_qty_shipped=10, **sterile_item),
+            slip=docs.packing_slip("4500000108", [(10, "7700202", "XB-2000", 10, "BX", 10,
+                                                   "SAMPLE STERILE ITEM B 10/BX", "90-0001")]),
+            photo=docs.photo("box", 8))
+
+    # 7. Non-inspection item -> Passed after the receiving check
+    inspect(dict(po_number="4500000107", part_number="GEN-55", physical_qty=20,
+                 slip_qty_ordered=20, slip_qty_shipped=20),
+            slip=docs.packing_slip("4500000107", [(10, "5500055", "GEN-55", 20, "BX", 20,
+                                                   "SAMPLE GLOVES 100/BX", "90-0002")]),
+            photo=docs.photo("bottle", 7))
+
+
+def seed(demo=True):
+    DATA_DIR.mkdir(exist_ok=True)
+    init_db(DB_PATH)
+    base_data()
     print(f"Sample data loaded into {DB_PATH}")
+    if demo:
+        print("Demo inspections:")
+        demo_inspections()
     print("Sign in as 'Admin' (PIN 1234) or 'Inspector A'.")
 
 
 if __name__ == "__main__":
-    seed()
+    seed(demo="--no-demo" not in sys.argv)
