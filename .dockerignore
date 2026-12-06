@@ -1,0 +1,9 @@
+.venv
+data
+samples
+public
+.git
+.vscode
+__pycache__
+*.pyc
+tests

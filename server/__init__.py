@@ -3,8 +3,16 @@
 Python side  = the "brain": database, PDF reading, photo comparison, checks.
 JavaScript side (web/) = the screens: it calls the Python side through /api/... URLs
 and gets JSON back.
+
+Environment variables (all optional on your own PC, see DEPLOY.md for servers):
+  DATA_DIR       where the database and uploaded files live (default: ./data)
+  SECRET_KEY     signs the sign-in cookie (default: random key saved in DATA_DIR)
+  COOKIE_SECURE  "1" when the app is served over HTTPS
+  BEHIND_PROXY   "1" when a reverse proxy (nginx, IIS, a cloud load balancer) is in front
 """
+import os
 import secrets
+from datetime import timedelta
 from pathlib import Path
 
 from flask import Flask, send_from_directory
@@ -18,11 +26,13 @@ from .specs import specs
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / "web"
-DATA_DIR = ROOT / "data"
+DATA_DIR = Path(os.environ.get("DATA_DIR", ROOT / "data")).resolve()
 
 
 def secret_key():
-    """Random key that signs the sign-in cookie; created once and kept in data/."""
+    """Random key that signs the sign-in cookie; created once and kept in the data folder."""
+    if os.environ.get("SECRET_KEY"):
+        return os.environ["SECRET_KEY"]
     key_file = DATA_DIR / "secret_key"
     if not key_file.exists():
         key_file.write_text(secrets.token_hex(32))
@@ -31,13 +41,20 @@ def secret_key():
 
 def create_app():
     app = Flask(__name__, static_folder=None)
-    DATA_DIR.mkdir(exist_ok=True)
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
     app.config.update(
         DATA_DIR=DATA_DIR,
         DB_PATH=DATA_DIR / "inspection.db",
         SECRET_KEY=secret_key(),
-        MAX_CONTENT_LENGTH=50 * 1024 * 1024,     # 50 MB upload limit
+        MAX_CONTENT_LENGTH=50 * 1024 * 1024,           # 50 MB upload limit
+        PERMANENT_SESSION_LIFETIME=timedelta(hours=12),  # signed out after 12 hours
+        SESSION_COOKIE_HTTPONLY=True,                   # JavaScript can't read the cookie
+        SESSION_COOKIE_SAMESITE="Lax",                  # other websites can't post with it
+        SESSION_COOKIE_SECURE=os.environ.get("COOKIE_SECURE") == "1",
     )
+    if os.environ.get("BEHIND_PROXY") == "1":
+        from werkzeug.middleware.proxy_fix import ProxyFix
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
     # Create the tables on first start (safe to run every time)
     init_db(app.config["DB_PATH"])
@@ -49,6 +66,15 @@ def create_app():
     app.register_blueprint(receipts, url_prefix="/api/receipts")
     app.register_blueprint(certs, url_prefix="/api/certificates")
     app.register_blueprint(api, url_prefix="/api")
+
+    @app.after_request
+    def security_headers(resp):
+        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        resp.headers.setdefault("X-Frame-Options", "DENY")
+        resp.headers.setdefault("Referrer-Policy", "same-origin")
+        if resp.mimetype == "application/json":
+            resp.headers.setdefault("Cache-Control", "no-store")
+        return resp
 
     # Everything else is the JavaScript front end in web/
     @app.get("/")

@@ -1,13 +1,28 @@
 -- Receiving Inspection App: database tables (SQLite)
 -- "IF NOT EXISTS" means running this file again never deletes data.
--- Schema version 3: matches the real specification sheet layout + inspection flow.
+-- Schema version 4 (email + password accounts): matches the real specification sheet layout + inspection flow.
 
--- Inspectors and admins. Admins manage the specification library (PIN required).
+-- Everyone who can sign in. Anyone can create an account (inspector);
+-- admins add/remove users and manage the specification library.
 CREATE TABLE IF NOT EXISTS users (
+    id              INTEGER PRIMARY KEY,
+    name            TEXT NOT NULL,
+    email           TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password_hash   TEXT,                              -- NULL until the user sets a password
+    role            TEXT NOT NULL DEFAULT 'inspector' CHECK (role IN ('inspector', 'admin')),
+    active          INTEGER NOT NULL DEFAULT 1,        -- 0 = removed (kept for inspection history)
+    failed_logins   INTEGER NOT NULL DEFAULT 0,
+    locked_until    TEXT,                              -- too many wrong passwords -> short lock
+    created_at      TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+);
+
+-- One-time links to set or reset a password (only a hash of the token is stored).
+CREATE TABLE IF NOT EXISTS password_resets (
     id          INTEGER PRIMARY KEY,
-    name        TEXT NOT NULL UNIQUE,
-    role        TEXT NOT NULL DEFAULT 'inspector' CHECK (role IN ('inspector', 'admin')),
-    pin_hash    TEXT                                   -- admins only
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash  TEXT NOT NULL UNIQUE,
+    expires_at  TEXT NOT NULL,
+    used        INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS vendors (
@@ -180,4 +195,4 @@ CREATE INDEX IF NOT EXISTS idx_receipts_lot    ON receipts(lot_number);
 CREATE INDEX IF NOT EXISTS idx_receipts_po     ON receipts(po_number);
 CREATE INDEX IF NOT EXISTS idx_receipts_status ON receipts(status);
 
-PRAGMA user_version = 3;
+PRAGMA user_version = 4;

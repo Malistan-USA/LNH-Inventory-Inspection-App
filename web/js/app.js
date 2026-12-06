@@ -3,6 +3,7 @@
 //   #/specifications/12     -> one spec      (":id" in a pattern captures a number)
 import { esc } from "./api.js";
 import { currentUser, isAdmin, loadUser, signOut } from "./auth.js";
+import { account } from "./pages/account.js";
 import { certificates } from "./pages/certificates.js";
 import { contacts } from "./pages/contacts.js";
 import { dashboard } from "./pages/dashboard.js";
@@ -10,6 +11,7 @@ import { history } from "./pages/history.js";
 import { inspectionForm } from "./pages/inspection-form.js";
 import { login } from "./pages/login.js";
 import { receiptView } from "./pages/receipt-view.js";
+import { resetPage } from "./pages/reset.js";
 import { specForm } from "./pages/spec-form.js";
 import { specView } from "./pages/spec-view.js";
 import { specList } from "./pages/specs.js";
@@ -28,6 +30,7 @@ const routes = [
   ["/certificates", certificates],
   ["/contacts", contacts],
   ["/users", users],
+  ["/account", account],
 ];
 
 function match(path) {
@@ -52,8 +55,13 @@ async function render() {
   document.getElementById("menu").classList.toggle("hidden", !signedIn);
   document.getElementById("user-chip").classList.toggle("hidden", !signedIn);
 
+  const goHome = () => { location.hash = "#/dashboard"; render(); };
+  if (location.hash.startsWith("#/reset")) {          // reset / invitation link works signed in or out
+    main.replaceChildren(await resetPage(goHome));
+    return;
+  }
   if (!signedIn) {
-    main.replaceChildren(await login(() => { location.hash = "#/dashboard"; render(); }));
+    main.replaceChildren(await login(goHome));
     return;
   }
   const u = currentUser();

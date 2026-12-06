@@ -28,8 +28,10 @@
         <a href="#/users" class="admin-only">Users</a>
       </nav>
       <div class="user-chip hidden" id="user-chip">
-        <span class="avatar" id="avatar"></span>
-        <span class="user-text"><span id="who"></span><small id="role"></small></span>
+        <a class="me" href="#/account" title="My account">
+          <span class="avatar" id="avatar"></span>
+          <span class="user-text"><span id="who"></span><small id="role"></small></span>
+        </a>
         <button id="signout" class="ghost">Sign out</button>
       </div>
     </div>
@@ -40,7 +42,7 @@
   <footer class="footer">
     <div class="footer-inner">
       <div><b>LifeNet Health</b> · Receiving Inspection <span class="muted-light">prototype v1.0</span></div>
-      <div class="muted-light">Internal use only · Runs on this computer, no documents leave it ·
+      <div class="muted-light">Confidential · LifeNet Health internal use only ·
         Final decisions and CAPAs stay in the QA system and SAP</div>
       <div class="muted-light">© <span id="year"></span> LifeNet Health</div>
     </div>

@@ -12,3 +12,9 @@ Thumbs.db
 
 # Real company documents used for testing (never commit)
 samples/
+
+# Secrets
+.env
+
+# Local backups
+backups/

@@ -11,8 +11,13 @@ export async function loadUser() {
   return user;
 }
 
-export async function signIn(userId, pin) {
-  user = await apiPost("/auth/login", { user_id: userId, pin });
+export async function signIn(email, password) {
+  user = await apiPost("/auth/login", { email, password });
+  return user;
+}
+
+export async function signUp(name, email, password) {
+  user = await apiPost("/auth/signup", { name, email, password });
   return user;
 }
 

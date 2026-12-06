@@ -15,7 +15,16 @@ source .venv/bin/activate        # every new terminal (Windows: .venv\Scripts\ac
 python run.py
 ```
 
-Open http://127.0.0.1:5000 and sign in as **Admin** (PIN **1234**) or **Inspector A**. Stop with `Ctrl + C`.
+Open http://127.0.0.1:5000 and sign in. Stop with `Ctrl + C`.
+
+Demo accounts (fictional, created by `python -m server.seed`):
+
+| Email | Password | Role |
+|---|---|---|
+| admin@lnh.example | Admin1234 | Admin |
+| inspector@lnh.example | Inspect1234 | Inspector |
+
+Or click **Create account** to make your own.
 
 First time on a new PC:
 
@@ -51,10 +60,21 @@ Start over with clean demo data: stop the app, then `rm -rf data && python -m se
 | Needs confirmation | the app can't decide (short-dated, photo looks different, scanned PDF) | Accept or Reject each flagged line |
 | In progress | no spec approves this part # yet | admin adds the spec → **Re-run checks** |
 
-## Roles
+## Accounts and roles
 
-- **Inspector** – inspections, certificate uploads, contacts.
-- **Admin** (PIN) – also the specification library (add, new revision, edit, retire, delete unused) and users.
+- **Anyone** can create an account with their own email and password (limit it to company emails with
+  `ALLOWED_EMAIL_DOMAINS`). New accounts are **inspectors**. The first account on a new installation becomes admin.
+- **My account** (click your name): change your name and password.
+- **Forgot password**: emails a reset link when an email server is configured; otherwise an admin creates a
+  one-time reset link on the **Users** page.
+- **Admins** also manage the specification library and **Users** (add, remove, make admin, reset links).
+  Removed users with inspections on record are deactivated so their name stays on old reports.
+- 5 wrong passwords lock an account for 15 minutes.
+
+## Put it online
+
+See **[DEPLOY.md](DEPLOY.md)**: production server (`python serve.py`), Docker, settings, HTTPS, backups
+(`python tools/backup.py`).
 
 ## Code map
 
@@ -64,7 +84,8 @@ Start over with clean demo data: stop the app, then `rm -rf data && python -m se
 | – the check rules | `server/checks.py` (tests: `python -m unittest discover tests`) |
 | – settings (expiration months, photo threshold) | `server/config.py` |
 | – inspections API, reports, email draft | `server/receipts.py`, `server/reports.py` |
-| – specs, certificates, sign-in | `server/specs.py`, `server/certs.py`, `server/auth.py` |
+| – specs, certificates, accounts | `server/specs.py`, `server/certs.py`, `server/auth.py` |
+| – settings from environment (deployment) | `server/config.py`, `.env.example` |
 | – PDF text, photo comparison | `server/pdftext.py`, `server/photos.py` |
 | – database tables | `server/schema.sql` |
 | JavaScript front end (no build step) | `web/` – one file per page in `web/js/pages/` |

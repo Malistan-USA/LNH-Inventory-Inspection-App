@@ -9,7 +9,7 @@ from pathlib import Path
 from flask import current_app, g
 
 SCHEMA = Path(__file__).with_name("schema.sql")
-SCHEMA_VERSION = 3     # bump when schema.sql changes in a way old databases can't use
+SCHEMA_VERSION = 4     # bump when schema.sql changes in a way old databases can't use
 
 
 def connect(db_path):

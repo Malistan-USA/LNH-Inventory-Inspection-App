@@ -6,7 +6,9 @@ Run:  python -m server.seed            sample users, contacts, specs + demo insp
 Safe to run more than once: existing rows are skipped; demo inspections are only added
 when there are no inspections yet.
 
-Sample sign-in:  'Admin' with PIN 1234,  or 'Inspector A' / 'Inspector B' (no PIN)
+Sample sign-in (fictional accounts):
+    admin@lnh.example      / Admin1234      (admin)
+    inspector@lnh.example  / Inspect1234    (inspector)
 """
 import io
 import json
@@ -26,10 +28,11 @@ def base_data():
     db = connect(DB_PATH)
     ins = "INSERT OR IGNORE INTO"
 
-    db.execute(f"{ins} users (name, role, pin_hash) VALUES (?, 'admin', ?)",
-               ("Admin", generate_password_hash("1234")))
-    db.executemany(f"{ins} users (name, role) VALUES (?, 'inspector')",
-                   [("Inspector A",), ("Inspector B",)])
+    db.executemany(f"{ins} users (name, email, password_hash, role) VALUES (?, ?, ?, ?)", [
+        ("Sample Admin", "admin@lnh.example", generate_password_hash("Admin1234"), "admin"),
+        ("Inspector A", "inspector@lnh.example", generate_password_hash("Inspect1234"), "inspector"),
+        ("Inspector B", "inspector.b@lnh.example", generate_password_hash("Inspect1234"), "inspector"),
+    ])
     db.executemany(f"{ins} vendors (name, email) VALUES (?, ?)", [
         ("Sample Medical Distributor", "orders@distributor.example"),
         ("Sample Lab Supply", "quality@labsupply.example"),
@@ -85,11 +88,10 @@ def demo_inspections():
     if db.execute("SELECT COUNT(*) FROM receipts").fetchone()[0]:
         print("Inspections already exist - demo inspections skipped.")
         return
-    users = {r["name"]: r["id"] for r in db.execute("SELECT id, name FROM users")}
     vendor = db.execute("SELECT id FROM vendors ORDER BY id LIMIT 1").fetchone()[0]
     buyer = db.execute("SELECT id FROM buyers ORDER BY id LIMIT 1").fetchone()[0]
     db.close()
-    c.post("/api/auth/login", json={"user_id": users["Inspector A"]})
+    c.post("/api/auth/login", json={"email": "inspector@lnh.example", "password": "Inspect1234"})
 
     today = date.today()
     in_months = lambda m: (today + timedelta(days=30 * m)).isoformat()
@@ -180,7 +182,7 @@ def seed(demo=True):
     if demo:
         print("Demo inspections:")
         demo_inspections()
-    print("Sign in as 'Admin' (PIN 1234) or 'Inspector A'.")
+    print("Sign in as admin@lnh.example / Admin1234  or  inspector@lnh.example / Inspect1234")
 
 
 if __name__ == "__main__":
