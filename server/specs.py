@@ -5,7 +5,7 @@ Everyone can read specs. Only admins can add, revise, edit, retire or delete.
 GET    /api/specs                 list (filter: ?q=text&status=current|superseded|retired|all)
 GET    /api/specs/<id>            one spec with approved parts and all its revisions
 GET    /api/specs/<id>/pdf        the uploaded spec PDF
-GET    /api/specs/lookup?part=X   find the CURRENT spec that approves part number X
+GET    /api/specs/lookup?part=X   the CURRENT spec(s) for part # or LNH item # X
 POST   /api/specs                 add a spec, or a new revision of an existing item (admin)
 PUT    /api/specs/<id>            fix/edit a spec revision (admin)
 POST   /api/specs/<id>/retire     mark an item as no longer used (admin)
@@ -18,29 +18,17 @@ from flask import Blueprint, jsonify, request, send_file
 
 from .auth import admin_required, current_user
 from .db import get_db, rows_to_dicts
+from .extract import ITEM_TYPES, SPEC_BOOL, SPEC_TEXT
 from .files import absolute, delete_file, save_pdf
+from .matching import find_specs, spec_dict
 
 specs = Blueprint("specs", __name__)
 
-# Columns the form can set, grouped by type (keeps the SQL below short and safe).
-TEXT_FIELDS = [
-    "item_number", "revision", "category", "item_description", "user_department",
-    "item_type", "item_type_other",
-    "storage_temperature", "storage_humidity", "storage_light", "storage_duration", "storage_misc",
-    "shipping_temperature", "shipping_humidity", "shipping_light", "shipping_duration", "shipping_misc",
-    "cert_other", "cert_required_info", "other_docs_needed", "label_other",
-    "graphics_req", "dimensional_req", "special_packaging",
-    "party1_name", "party1_instructions", "party2_name", "party2_instructions",
-    "party3_name", "party3_instructions",
-    "effective_date", "cco_number", "revised_by", "change_summary",
-]
-BOOL_FIELDS = [
-    "cert_coc", "cert_coa",
-    "label_expiration", "label_desc_exact", "label_desc_general", "label_mfr_lot",
-    "label_mfr_part", "label_manufacture_date", "label_sterile",
-    "party1_required", "party2_required", "party3_required",
-]
-ALL_FIELDS = TEXT_FIELDS + BOOL_FIELDS + ["aql", "cert_required_phrases"]
+# Columns the form can set = exactly the fields of the Specification Sheet (keeps the SQL short and safe).
+# The lists live in extract.py so the PDF reader and the form use the same names.
+TEXT_FIELDS = SPEC_TEXT
+BOOL_FIELDS = SPEC_BOOL
+ALL_FIELDS = TEXT_FIELDS + BOOL_FIELDS + ["aql", "item_types", "cert_required", "revision_log"]
 
 
 def clean(data):
@@ -54,16 +42,21 @@ def clean(data):
     try:
         out["aql"] = float(data["aql"]) if data.get("aql") not in (None, "") else None
     except ValueError:
-        raise ValueError("AQL must be a number, e.g. 10.0")
-    phrases = data.get("cert_required_phrases") or []
-    out["cert_required_phrases"] = json.dumps([p.strip() for p in phrases if p and p.strip()])
+        raise ValueError("Index value (AQL) must be a number, e.g. 2.5")
+    out["item_types"] = json.dumps([t for t in data.get("item_types") or [] if t in ITEM_TYPES])
+    cr = data.get("cert_required")
+    out["cert_required"] = 1 if cr in (True, 1, "1", "yes") else 0 if cr in (False, 0, "0", "no") else None
+    log = []
+    for e in data.get("revision_log") or []:
+        e = {k: (str(e.get(k) or "").strip() or None) for k in ("revised_by", "effective_date", "cco_number", "rev", "summary")}
+        if any(e.values()):
+            log.append(e)
+    out["revision_log"] = json.dumps(log)
 
     if not out["item_number"]:
-        raise ValueError("Item number is required (e.g. 55-0037)")
+        raise ValueError("Item number is required (e.g. 50-0026-02)")
     if not out["revision"]:
-        raise ValueError("Revision is required (e.g. 01)")
-    if out["category"] not in ("non_inspection", "spec_only", "spec_cert"):
-        out["category"] = "spec_cert" if (out["cert_coc"] or out["cert_coa"] or out["cert_other"]) else "spec_only"
+        raise ValueError("Revision is required (e.g. 10)")
     return out
 
 
@@ -76,9 +69,8 @@ def clean_parts(parts):
             continue                      # empty row in the form
         if not mfr or not num:
             raise ValueError("Each approved part needs both a manufacturer and a part number")
-        rows.append((mfr, num, (p.get("package_size") or "").strip() or None,
-                     (p.get("revision_level") or "").strip() or None,
-                     1 if p.get("match_prefix") else 0))
+        rows.append((mfr, (p.get("package_size") or "").strip() or None, num,
+                     (p.get("revision_level") or "").strip() or None))
     return rows
 
 
@@ -93,14 +85,10 @@ def spec_with_parts(spec_id):
     row = db.execute("SELECT * FROM specifications WHERE id = ?", (spec_id,)).fetchone()
     if not row:
         return None
-    spec = dict(row)
-    spec["cert_required_phrases"] = json.loads(spec["cert_required_phrases"] or "[]")
-    spec["approved_parts"] = rows_to_dicts(db.execute(
-        "SELECT * FROM spec_approved_parts WHERE spec_id = ? ORDER BY id", (spec_id,)))
+    spec = spec_dict(row)
     spec["revisions"] = rows_to_dicts(db.execute(
-        """SELECT id, revision, status, effective_date, cco_number, revised_by, change_summary, created_at
-           FROM specifications WHERE item_number = ? ORDER BY created_at DESC, id DESC""",
-        (spec["item_number"],)))
+        """SELECT id, revision, status, created_at FROM specifications WHERE item_number = ?
+           ORDER BY created_at DESC, id DESC""", (spec["item_number"],)))
     spec["times_used"] = db.execute(
         "SELECT COUNT(*) FROM receipts WHERE spec_id = ?", (spec_id,)).fetchone()[0]
     return spec
@@ -109,9 +97,8 @@ def spec_with_parts(spec_id):
 def save_parts(db, spec_id, parts):
     db.execute("DELETE FROM spec_approved_parts WHERE spec_id = ?", (spec_id,))
     db.executemany(
-        """INSERT INTO spec_approved_parts
-           (spec_id, manufacturer, mfr_part_number, package_size, revision_level, match_prefix)
-           VALUES (?, ?, ?, ?, ?, ?)""",
+        """INSERT INTO spec_approved_parts (spec_id, manufacturer, package_size, mfr_part_number, revision_level)
+           VALUES (?, ?, ?, ?, ?)""",
         [(spec_id, *p) for p in parts])
 
 
@@ -121,8 +108,8 @@ def save_parts(db, spec_id, parts):
 def list_specs():
     q = (request.args.get("q") or "").strip()
     status = request.args.get("status", "current")
-    sql = """SELECT s.id, s.item_number, s.revision, s.status, s.category, s.item_description,
-                    s.effective_date, s.pdf_path IS NOT NULL AS has_pdf,
+    sql = """SELECT s.id, s.item_number, s.revision, s.status, s.cert_required, s.item_description,
+                    s.created_at, s.pdf_path IS NOT NULL AS has_pdf,
                     GROUP_CONCAT(p.manufacturer || ' ' || p.mfr_part_number, ', ') AS parts
              FROM specifications s
              LEFT JOIN spec_approved_parts p ON p.spec_id = s.id
@@ -142,23 +129,11 @@ def list_specs():
 
 @specs.get("/lookup")
 def lookup():
-    """The heart of automatic matching: which current spec approves this part number?"""
-    part = (request.args.get("part") or "").strip().upper()
+    """The heart of automatic matching: which current spec(s) does this part number belong to?"""
+    part = (request.args.get("part") or "").strip()
     if not part:
         return jsonify(error="part is required"), 400
-    rows = get_db().execute(
-        """SELECT s.id AS spec_id, p.mfr_part_number, p.match_prefix, p.manufacturer
-           FROM spec_approved_parts p JOIN specifications s ON s.id = p.spec_id
-           WHERE s.status = 'current'""").fetchall()
-    matches = []
-    for r in rows:
-        approved = r["mfr_part_number"].upper()
-        if part == approved or (r["match_prefix"] and part.startswith(approved)):
-            matches.append({"spec": spec_with_parts(r["spec_id"]),
-                            "matched_part": r["mfr_part_number"],
-                            "manufacturer": r["manufacturer"],
-                            "exact": part == approved})
-    return jsonify(matches)
+    return jsonify(find_specs(part))
 
 
 @specs.get("/<int:spec_id>")

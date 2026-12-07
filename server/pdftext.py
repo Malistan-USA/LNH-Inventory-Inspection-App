@@ -29,33 +29,3 @@ def norm(value):
 def contains(text, needle):
     n = norm(needle)
     return bool(n) and n in norm(text)
-
-
-def find_po_numbers(text):
-    """PO numbers printed after 'P.O.', 'PO NUMBER', 'PO #' and similar."""
-    pattern = r"P\.?\s?O\.?\s*(?:NUMBER|NO\.?|#)?\s*[:#]?\s*([A-Z0-9][A-Z0-9-]{4,})"
-    return list(dict.fromkeys(m.upper() for m in re.findall(pattern, text or "", flags=re.I)))
-
-
-def find_quantities(text, candidates):
-    """Suggest (qty_ordered, qty_shipped) from the packing slip line that mentions this item.
-
-    Looks for a line containing one of the candidate numbers (part #, approved part #, LNH item #),
-    then takes the small whole numbers on that line, skipping the first token (the line number).
-    Two numbers -> ordered, shipped. One number -> shipped. It's a suggestion the inspector can fix.
-    """
-    for line in (text or "").splitlines():
-        if not any(contains(line, c) for c in candidates if c):
-            continue
-        tokens = line.split()
-        numbers = []
-        for i, tok in enumerate(tokens):
-            if i == 0:
-                continue                                   # line number
-            if re.fullmatch(r"\d{1,5}", tok) and not any(norm(c) == tok for c in candidates if c):
-                numbers.append(int(tok))
-        if len(numbers) >= 2:
-            return numbers[0], numbers[1]
-        if len(numbers) == 1:
-            return None, numbers[0]
-    return None, None

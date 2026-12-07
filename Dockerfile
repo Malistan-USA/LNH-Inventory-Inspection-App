@@ -1,9 +1,13 @@
 # Container image for cloud hosting (Render, Railway, Fly.io, Azure, a VM with Docker, ...)
 #   docker build -t receiving-inspection .
 #   docker run -p 8000:8000 -v inspection-data:/data -e SECRET_KEY=... receiving-inspection
+#   optional: -e DOC_READER=claude -e ANTHROPIC_API_KEY=...  (read documents with Claude; needs IT/QA approval)
 FROM python:3.12-slim
 
 WORKDIR /app
+# OpenCV (used by the OCR) needs these system libraries
+RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 

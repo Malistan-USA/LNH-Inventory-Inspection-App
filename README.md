@@ -37,12 +37,15 @@ python run.py
 ```
 
 Start over with clean demo data: stop the app, then `rm -rf data && python -m server.seed`.
+**After an update that changes the database** (the app says the schema is old), do the same.
 
 ## How an inspection works
 
-1. **New Inspection** – type PO, part #, lot #, physical qty, expiration, date of manufacture (optional),
-   sterile; upload the packing slip (once per PO) and a photo; tick what you see (damage, handling, label).
-   The right-hand panel shows what the app found: spec, certificate on file for the lot, last photo.
+1. **New Inspection** – choose the packing slip (once per PO), the item photo and, if needed, the certificate.
+   Each document is **read as soon as it is chosen** (scans too) and fills in PO, part #, lot #, expiry,
+   date of manufacture, quantities and "Sterile". Filled fields are highlighted; anything you type is kept.
+   Count the items, tick what you see (damage, handling, label). The right-hand panel shows what the app
+   found by **part # + lot #**: the spec (pick one if several match), the certificate on file for the lot, last photo.
 2. **Step 1 – Receiving check**: PO and part # on the packing slip, quantity vs *shipped*
    (ordered > shipped = backorder, not a discrepancy), damage, expiration, photo vs last passed receipt.
 3. **Step 2 – Specification checks**: current spec version, approved part # (with production-code
@@ -59,6 +62,22 @@ Start over with clean demo data: stop the app, then `rm -rf data && python -m se
 | On hold: 2nd party | spec requires 1st/2nd/3rd party inspection | enter Pass/Fail when the result comes back |
 | Needs confirmation | the app can't decide (short-dated, photo looks different, scanned PDF) | Accept or Reject each flagged line |
 | In progress | no spec approves this part # yet | admin adds the spec → **Re-run checks** |
+
+## Reading documents (scans)
+
+Every document (spec sheet, packing slip, certificate, item photo) is read automatically:
+
+- **Text PDFs** are read directly. **Scanned PDFs and photos** go through OCR (RapidOCR) **on this
+  computer** – free, offline, nothing leaves the network. A scanned page takes about 10–15 s; each file is
+  read once and remembered.
+- **Spec sheet (FQS-0024)**: on *New specification*, choose the PDF and the form is filled in, ticked
+  boxes included. Always check it before saving.
+- **Optional – Claude**: set `DOC_READER=claude` and an API key to read documents with Claude instead
+  (better on poor scans and handwriting). Documents are then **sent to Anthropic**, so get **IT/QA
+  approval first**. Set up the key with `ant auth login   # or set ANTHROPIC_API_KEY`. If Claude fails,
+  the app falls back to local OCR and says so.
+- Values read from a scan are never trusted blindly: a check that can't find a value on a scan asks the
+  inspector to **confirm** instead of failing.
 
 ## Accounts and roles
 
@@ -87,6 +106,8 @@ See **[DEPLOY.md](DEPLOY.md)**: production server (`python serve.py`), Docker, s
 | – specs, certificates, accounts | `server/specs.py`, `server/certs.py`, `server/auth.py` |
 | – settings from environment (deployment) | `server/config.py`, `.env.example` |
 | – PDF text, photo comparison | `server/pdftext.py`, `server/photos.py` |
+| – reading documents (OCR, checkboxes, Claude) | `server/ocr.py`, `server/extract.py`, `server/vision.py`, `server/reading.py` |
+| – finding spec / certificate by part # + lot # | `server/matching.py` |
 | – database tables | `server/schema.sql` |
 | JavaScript front end (no build step) | `web/` – one file per page in `web/js/pages/` |
 | Data: database + uploaded files | `data/` (never committed) |
@@ -94,11 +115,9 @@ See **[DEPLOY.md](DEPLOY.md)**: production server (`python serve.py`), Docker, s
 ## Check a real PDF
 
 `python tools/check_pdf.py samples/` tells whether each PDF is a fillable form, a text PDF or a scan.
-Put real documents in `samples/` (never committed). Scanned PDFs work, but the inspector confirms by eye.
+Put real documents in `samples/` (never committed).
 
 ## Not done yet (next ideas)
 
-- Auto-fill the spec form from the spec-sheet PDF (needs a real sample PDF to map the fields)
-- Vendor-specific packing-slip parsing tuned on real McKesson PDFs
-- OCR for scanned PDFs (Tesseract, offline)
+- Tune the packing-slip and label reading on more vendors' documents
 - AQL sample-size calculation (needs the C=0 sampling table)

@@ -21,6 +21,7 @@ from .api import api
 from .auth import auth
 from .certs import certs
 from .db import close_db, init_db
+from .reading import reading
 from .receipts import receipts
 from .specs import specs
 
@@ -65,6 +66,7 @@ def create_app():
     app.register_blueprint(specs, url_prefix="/api/specs")
     app.register_blueprint(receipts, url_prefix="/api/receipts")
     app.register_blueprint(certs, url_prefix="/api/certificates")
+    app.register_blueprint(reading, url_prefix="/api/read")
     app.register_blueprint(api, url_prefix="/api")
 
     @app.after_request

@@ -24,7 +24,7 @@ def final_report(rec, results, spec):
 
     storage = spec and (spec.get("storage_temperature") or spec.get("shipping_temperature"))
     cert = by_key.get("certificate")
-    cert_extra = f"{_cert_types(spec)}, lot {rec['lot_number']}" if cert and cert["result"] == "pass" else ""
+    cert_extra = f"lot {rec['lot_number']}" if cert and cert["result"] == "pass" else ""
     lines = [
         f"{ORG} - Receiving Inspection - FINAL REPORT",
         f"PO: {rec['po_number']}   Part #: {rec['part_number']}   Lot: {rec['lot_number'] or '-'}   "
@@ -38,7 +38,7 @@ def final_report(rec, results, spec):
         _line("Labeling", word("labeling")),
         _line("Approved part number", word("approved_part")),
         _line("CAPA", "No CAPA" if not rec.get("capa_number") else rec["capa_number"]),
-        _line("Second party", word("second_party")),
+        _line("Technical inspection", word("second_party")),
         "",
         f"Inspected by: {rec.get('inspector') or '-'}   Date: {rec['created_at'][:10]}   Receipt #{rec['id']}",
     ]
@@ -80,17 +80,15 @@ def certificate_request(rec, spec):
         f"Please send the {_cert_types(spec)} for the lot above. It must show:",
         f"  - part number {rec['part_number']} and lot number {rec['lot_number'] or '-'}",
     ]
-    lines += [f'  - "{p}"' for p in (spec or {}).get("cert_required_phrases", [])]
+    for text in ((spec or {}).get("cert_must_include"), (spec or {}).get("cert_additional_info")):
+        lines += [f"  - {x.strip()}" for x in (text or "").splitlines() if x.strip()]
     lines += ["", "The item is on hold until we receive it.",
               "", f"Inspected by: {rec.get('inspector') or '-'}   Date: {rec['created_at'][:10]}   Receipt #{rec['id']}"]
     return "\n".join(lines)
 
 
 def _cert_types(spec):
-    if not spec:
-        return "Certificate"
-    t = [n for k, n in (("cert_coa", "CoA"), ("cert_coc", "CoC")) if spec.get(k)]
-    return "/".join(t) or "Certificate"
+    return "certificate (CoA / CoC)" if spec else "certificate"
 
 
 def email_draft(rec, report_text, to_addresses, attachments, kind="discrepancy"):

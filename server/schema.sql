@@ -1,6 +1,6 @@
 -- Receiving Inspection App: database tables (SQLite)
 -- "IF NOT EXISTS" means running this file again never deletes data.
--- Schema version 4 (email + password accounts): matches the real specification sheet layout + inspection flow.
+-- Schema version 5: specification = exactly the fields of form FQS-0024; scanned documents are read (OCR).
 
 -- Everyone who can sign in. Anyone can create an account (inspector);
 -- admins add/remove users and manage the specification library.
@@ -37,60 +37,74 @@ CREATE TABLE IF NOT EXISTS buyers (
     email       TEXT
 );
 
--- One row per spec REVISION, laid out like the paper Specification Sheet.
+-- One row per spec REVISION, with exactly the fields of the paper Specification Sheet (form FQS-0024),
+-- in the same order as the sheet. 1/0 columns are the sheet's checkboxes (1 = ticked).
 -- status: current (used for inspections) / superseded (older revision) / retired (no longer used)
 CREATE TABLE IF NOT EXISTS specifications (
     id                      INTEGER PRIMARY KEY,
-    item_number             TEXT NOT NULL,        -- LNH item no., e.g. 55-0037
-    revision                TEXT NOT NULL,        -- Rev. No., e.g. 01
+    item_number             TEXT NOT NULL,        -- LifeNet Health Item No., e.g. 50-0026-02
+    revision                TEXT NOT NULL,        -- Rev. No., e.g. 10
     status                  TEXT NOT NULL DEFAULT 'current'
         CHECK (status IN ('current', 'superseded', 'retired')),
-    category                TEXT NOT NULL DEFAULT 'spec_only'
-        CHECK (category IN ('non_inspection', 'spec_only', 'spec_cert')),
-    item_description        TEXT,
+    total_pages             TEXT,                 -- total no. of pages excl. Receiving Inspection Log
     user_department         TEXT,
-    item_type               TEXT,                 -- product_box, product_label, ..., other
-    item_type_other         TEXT,                 -- e.g. 'Suture'
+    item_description        TEXT,
+    uom                     TEXT,                 -- unit of measure (Receiving Inspection Log), e.g. EA
+
+    -- Material/Chemical composition
+    confidential            INTEGER NOT NULL DEFAULT 0,   -- "CONFIDENTIAL PROPERTY OF LNH" box
+    composition             TEXT,
+    composition_note        TEXT,
 
     -- Material handling conditions: Storage (@LNH) and Shipping (while in transit)
     storage_temperature TEXT, storage_humidity TEXT, storage_light TEXT,
     storage_duration    TEXT, storage_misc     TEXT,
     shipping_temperature TEXT, shipping_humidity TEXT, shipping_light TEXT,
     shipping_duration    TEXT, shipping_misc     TEXT,
+    handling_none           INTEGER NOT NULL DEFAULT 0,   -- "NO Material Handling Conditions Required"
+
+    -- Type of item: JSON list, e.g. ["chemical"] (product_box, product_label_stock, product_pouch,
+    -- product_trays, chemical, equipment, other)
+    item_types              TEXT NOT NULL DEFAULT '[]',
+    item_type_other         TEXT,
 
     -- Material certification requirements
-    cert_coc                INTEGER NOT NULL DEFAULT 0,
-    cert_coa                INTEGER NOT NULL DEFAULT 0,
-    cert_other              TEXT,                 -- other cert/doc needed
-    cert_required_info      TEXT,                 -- the paragraph from the sheet
-    cert_required_phrases   TEXT NOT NULL DEFAULT '[]',  -- JSON list the app searches the cert for
-    other_docs_needed       TEXT,
+    cert_required           INTEGER,              -- 1 = Certification/Documentation Required, 0 = NO ..., NULL = neither
+    cert_must_include       TEXT,                 -- "If certificate is required, it must include:" (one per line)
+    cert_additional_info    TEXT,                 -- "Additional Information Required" (one per line)
 
-    -- Material label & labeling requirements (1 = must be on the label)
+    -- Material label & labeling requirements
     label_expiration        INTEGER NOT NULL DEFAULT 0,
-    label_desc_exact        INTEGER NOT NULL DEFAULT 0,
-    label_desc_general      INTEGER NOT NULL DEFAULT 0,
+    label_sterile           INTEGER NOT NULL DEFAULT 0,
     label_mfr_lot           INTEGER NOT NULL DEFAULT 0,
+    label_other             INTEGER NOT NULL DEFAULT 0,   -- "Other information ... list below"
+    label_other_text        TEXT,
+    label_na                INTEGER NOT NULL DEFAULT 0,
     label_mfr_part          INTEGER NOT NULL DEFAULT 0,
     label_manufacture_date  INTEGER NOT NULL DEFAULT 0,
-    label_sterile           INTEGER NOT NULL DEFAULT 0,
-    label_other             TEXT,                 -- e.g. '"Sterile" must be on the label'
+    label_desc_general      INTEGER NOT NULL DEFAULT 0,
+
+    -- List attachments
+    att_drawings INTEGER NOT NULL DEFAULT 0, att_artwork INTEGER NOT NULL DEFAULT 0,
+    att_picture  INTEGER NOT NULL DEFAULT 0, att_other   INTEGER NOT NULL DEFAULT 0,
+    att_other_text          TEXT,
+    att_total_pages         TEXT,
+    att_none                INTEGER NOT NULL DEFAULT 0,
 
     graphics_req            TEXT,                 -- drawing / approved_master / na
     dimensional_req         TEXT,                 -- per_drawing / per_master / na
-    aql                     REAL,                 -- e.g. 10.0 (C=0 sampling plan)
+    aql                     REAL,                 -- Index Value (associated AQLs), e.g. 2.5
     special_packaging       TEXT,
+    special_packaging_na    INTEGER NOT NULL DEFAULT 0,
 
-    -- Technical/special inspection: 1st party, 2nd party (QC/R&D), 3rd party (outside lab)
+    -- Technical/special inspection requirements
     party1_required INTEGER NOT NULL DEFAULT 0, party1_name TEXT, party1_instructions TEXT,
     party2_required INTEGER NOT NULL DEFAULT 0, party2_name TEXT, party2_instructions TEXT,
     party3_required INTEGER NOT NULL DEFAULT 0, party3_name TEXT, party3_instructions TEXT,
+    parties_na              INTEGER NOT NULL DEFAULT 0,
 
-    -- Revision log entry for this revision
-    effective_date          TEXT,
-    cco_number              TEXT,
-    revised_by              TEXT,
-    change_summary          TEXT,
+    -- Revision log (page 2): JSON list of {revised_by, effective_date, cco_number, rev, summary}
+    revision_log            TEXT NOT NULL DEFAULT '[]',
 
     pdf_path                TEXT,
     created_at              TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
@@ -98,34 +112,34 @@ CREATE TABLE IF NOT EXISTS specifications (
     UNIQUE (item_number, revision)
 );
 
--- Approved manufacturer info: one spec can list the same item from several manufacturers.
--- match_prefix = 1 means the part # on the item/cert may have extra characters after it
--- (e.g. VCP214 + 2-digit production code = VCP21407).
+-- Approved manufacturer info (the table at the bottom of the sheet).
 CREATE TABLE IF NOT EXISTS spec_approved_parts (
     id              INTEGER PRIMARY KEY,
     spec_id         INTEGER NOT NULL REFERENCES specifications(id) ON DELETE CASCADE,
     manufacturer    TEXT NOT NULL,
-    mfr_part_number TEXT NOT NULL,
     package_size    TEXT,
+    mfr_part_number TEXT NOT NULL,
     revision_level  TEXT,
-    match_prefix    INTEGER NOT NULL DEFAULT 0,
     UNIQUE (spec_id, manufacturer, mfr_part_number)
 );
 
 -- Lot-based certificate library: one approved cert per part + lot, reused when the lot returns.
--- A cert is added here when it passes the certificate check (or an inspector/admin uploads it directly).
+-- part_key / lot_key = the numbers without spaces, dashes or case, so "98-147-CM" finds "98147cm".
 CREATE TABLE IF NOT EXISTS certificates (
     id          INTEGER PRIMARY KEY,
     part_number TEXT NOT NULL,
     lot_number  TEXT NOT NULL,
+    part_key    TEXT NOT NULL,
+    lot_key     TEXT NOT NULL,
     cert_type   TEXT,                              -- CoA / CoC / other
     spec_id     INTEGER REFERENCES specifications(id),
     pdf_path    TEXT,
-    raw_text    TEXT,                              -- text read from the PDF
+    raw_text    TEXT,                              -- text read from the PDF (OCR for scans)
+    fields      TEXT NOT NULL DEFAULT '{}',        -- what was read: lot, dates, test results ... (JSON)
     source      TEXT,                              -- 'inspection #12' or 'library upload'
     uploaded_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
     uploaded_by INTEGER REFERENCES users(id),
-    UNIQUE (part_number, lot_number)
+    UNIQUE (part_key, lot_key)
 );
 
 -- One uploaded packing slip PDF. Found again by PO number, so it is uploaded once per PO.
@@ -133,10 +147,19 @@ CREATE TABLE IF NOT EXISTS packing_slips (
     id              INTEGER PRIMARY KEY,
     po_number       TEXT NOT NULL,
     pdf_path        TEXT,
-    raw_text        TEXT,                          -- text read from the PDF ('' for scans)
-    has_text        INTEGER NOT NULL DEFAULT 0,
+    raw_text        TEXT,                          -- text read from the PDF (OCR for scans)
+    has_text        INTEGER NOT NULL DEFAULT 0,    -- some text could be read
+    ocr             INTEGER NOT NULL DEFAULT 0,    -- text came from OCR (may contain misreads)
+    fields          TEXT NOT NULL DEFAULT '{}',    -- item lines read from the slip (JSON)
     uploaded_at     TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
     uploaded_by     INTEGER REFERENCES users(id)
+);
+
+-- Results of reading a document (OCR or Claude), by file fingerprint, so a file is read only once.
+CREATE TABLE IF NOT EXISTS document_cache (
+    key         TEXT PRIMARY KEY,                  -- 'ocr:<sha256>' or 'claude:<kind>:<sha256>'
+    value       TEXT NOT NULL,                     -- JSON
+    created_at  TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
 
 -- One inspection of one item: what the inspector saw + the app's results.
@@ -165,9 +188,13 @@ CREATE TABLE IF NOT EXISTS receipts (
     -- files
     photo_path          TEXT,
     photo_hash          TEXT,                      -- perceptual hash for photo comparison
+    photo_text          TEXT,                      -- text read from the label in the photo
+    photo_fields        TEXT NOT NULL DEFAULT '{}',-- part #, lot, dates ... read from the photo (JSON)
     cert_upload_path    TEXT,                      -- cert uploaded with this inspection (new lot)
 
-    -- found automatically by the app
+    -- found automatically by the app (chosen_item_number: the inspector picked a spec when
+    -- the part number matched more than one)
+    chosen_item_number  TEXT,
     spec_id             INTEGER REFERENCES specifications(id),
     certificate_id      INTEGER REFERENCES certificates(id),
     packing_slip_id     INTEGER REFERENCES packing_slips(id),
@@ -188,6 +215,7 @@ CREATE TABLE IF NOT EXISTS receipts (
 
 CREATE INDEX IF NOT EXISTS idx_spec_item       ON specifications(item_number);
 CREATE INDEX IF NOT EXISTS idx_parts_number    ON spec_approved_parts(mfr_part_number);
+CREATE INDEX IF NOT EXISTS idx_certs_lot       ON certificates(lot_key);
 CREATE INDEX IF NOT EXISTS idx_slips_po        ON packing_slips(po_number);
 CREATE INDEX IF NOT EXISTS idx_receipts_date   ON receipts(created_at);
 CREATE INDEX IF NOT EXISTS idx_receipts_part   ON receipts(part_number);
@@ -195,4 +223,4 @@ CREATE INDEX IF NOT EXISTS idx_receipts_lot    ON receipts(lot_number);
 CREATE INDEX IF NOT EXISTS idx_receipts_po     ON receipts(po_number);
 CREATE INDEX IF NOT EXISTS idx_receipts_status ON receipts(status);
 
-PRAGMA user_version = 4;
+PRAGMA user_version = 5;

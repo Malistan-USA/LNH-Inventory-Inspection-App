@@ -1,6 +1,6 @@
 import { apiGet, esc, html } from "../api.js";
 import { isAdmin } from "../auth.js";
-import { CATEGORIES, STATUS_BADGE } from "../spec-fields.js";
+import { STATUS_BADGE } from "../spec-fields.js";
 
 export async function specList() {
   const el = html(`<section>
@@ -19,7 +19,7 @@ export async function specList() {
         </select>
       </div>
       <table class="grid clickable">
-        <thead><tr><th>Item #</th><th>Rev</th><th>Description</th><th>Category</th>
+        <thead><tr><th>Item #</th><th>Rev</th><th>Description</th><th>Certificate</th>
           <th>Approved parts</th><th>Status</th><th>PDF</th></tr></thead>
         <tbody></tbody>
       </table>
@@ -35,7 +35,7 @@ export async function specList() {
     tbody.innerHTML = rows.length
       ? rows.map((s) => `<tr data-id="${s.id}">
           <td><b>${esc(s.item_number)}</b></td><td>${esc(s.revision)}</td>
-          <td>${esc(s.item_description)}</td><td>${esc(CATEGORIES[s.category])}</td>
+          <td>${esc(s.item_description)}</td><td>${s.cert_required === 1 ? "Required" : s.cert_required === 0 ? "No" : "—"}</td>
           <td>${esc(s.parts)}</td><td>${STATUS_BADGE[s.status]}</td>
           <td>${s.has_pdf ? '<span class="badge muted">PDF</span>' : ""}</td></tr>`).join("")
       : `<tr><td colspan="7" class="muted">No specifications found</td></tr>`;

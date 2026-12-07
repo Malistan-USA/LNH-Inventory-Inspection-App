@@ -47,9 +47,13 @@ def packing_slip(po, lines, vendor="SAMPLE MEDICAL DISTRIBUTOR"):
     return text_pdf(rows)
 
 
-def certificate(part, lot, phrases, kind="CERTIFICATE OF ANALYSIS"):
-    return text_pdf([kind, "SAMPLE MANUFACTURER", f"Product number: {part}", f"Lot number: {lot}",
-                     "Test: Sterility       Result: Pass", *phrases,
+def certificate(part, lot, tests, kind="CERTIFICATE OF ANALYSIS"):
+    """tests: [(parameter, specification, result)]"""
+    rows = [f"{p:<16}{spec:<16}{res}" for p, spec, res in tests]
+    return text_pdf([kind, "SAMPLE MANUFACTURER", f"Product number: {part}", f"Lot number: {lot}", "",
+                     f"{'TEST':<16}{'SPECIFICATION':<16}RESULT", *rows, "",
+                     "Reviewed by: Q. Sample   Date: 2026-01-10",
+                     "Product is sterilized per applicable standards.",
                      "SAMPLE DOCUMENT FOR DEMONSTRATION ONLY"])
 
 

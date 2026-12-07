@@ -18,12 +18,13 @@ from datetime import date
 from flask import Blueprint, Response, jsonify, request, send_file
 
 from .auth import current_user, login_required
-from .config import MIN_PDF_TEXT_CHARS
 from .checks import run_checks
 from .db import get_db, rows_to_dicts
 from .files import absolute, save_pdf
-from .pdftext import extract_text, find_quantities
+from .matching import cert_on_file, certs_for_lot_other_part, find_spec, label_findings, load_spec, slip_line
+from .pdftext import norm
 from .photos import save_photo
+from .reading import read_saved
 from .reports import certificate_request, discrepancy_report, email_draft, final_report
 
 receipts = Blueprint("receipts", __name__)
@@ -31,50 +32,32 @@ receipts = Blueprint("receipts", __name__)
 
 # ------------------------------------------------------------------ helpers
 
-def find_spec_for_part(part):
-    """Current spec whose approved part list matches this part # (exact, or prefix when allowed)."""
-    part_u = (part or "").strip().upper()
-    if not part_u:
-        return None, None
-    rows = get_db().execute(
-        """SELECT s.id AS spec_id, p.mfr_part_number, p.match_prefix, p.manufacturer
-           FROM spec_approved_parts p JOIN specifications s ON s.id = p.spec_id
-           WHERE s.status = 'current'
-           ORDER BY LENGTH(p.mfr_part_number) DESC""").fetchall()
-    for r in rows:
-        approved = r["mfr_part_number"].upper()
-        if part_u == approved or (r["match_prefix"] and part_u.startswith(approved)):
-            return load_spec(r["spec_id"]), {"mfr_part_number": r["mfr_part_number"],
-                                             "manufacturer": r["manufacturer"],
-                                             "exact": part_u == approved}
-    return None, None
-
-
-def load_spec(spec_id):
-    if not spec_id:
-        return None
-    row = get_db().execute("SELECT * FROM specifications WHERE id = ?", (spec_id,)).fetchone()
-    if not row:
-        return None
-    spec = dict(row)
-    spec["cert_required_phrases"] = json.loads(spec["cert_required_phrases"] or "[]")
-    return spec
-
-
 def latest_slip(po):
     row = get_db().execute("SELECT * FROM packing_slips WHERE po_number = ? ORDER BY id DESC LIMIT 1",
                            (po,)).fetchone()
-    return dict(row) if row else None
-
-
-def cert_on_file(part, lot, approved_part=None):
-    if not lot:
+    if not row:
         return None
-    parts = [p for p in {part, approved_part} if p]
-    q = f"""SELECT * FROM certificates WHERE lot_number = ? COLLATE NOCASE
-            AND part_number COLLATE NOCASE IN ({','.join('?' * len(parts))})"""
-    row = get_db().execute(q, (lot, *parts)).fetchone()
-    return dict(row) if row else None
+    slip = dict(row)
+    slip["fields"] = json.loads(slip["fields"] or "{}")
+    return slip
+
+
+def save_slip(upload, po):
+    """Save a packing slip PDF, read it (OCR for scans) and return its id."""
+    path = save_pdf(upload, "packing_slips", po)
+    result = read_saved(path, "slip")
+    text = result.get("text") or ""
+    return get_db().execute(
+        """INSERT INTO packing_slips (po_number, pdf_path, raw_text, has_text, ocr, fields, uploaded_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        (po, path, text, int(len(text.strip()) >= 20), int(bool(result.get("ocr") or result.get("engine") == "claude")),
+         json.dumps({"po_number": result.get("po_number"), "lines": result.get("lines", [])}),
+         current_user()["id"])).lastrowid
+
+
+def part_names(rec, spec, match):
+    """Every number this item may be printed under: entered part #, approved part #, LNH item #."""
+    return [n for n in (rec["part_number"], match and match.get("mfr_part_number"), spec and spec["item_number"]) if n]
 
 
 def previous_receipt(rec):
@@ -92,9 +75,16 @@ def evaluate(receipt_id):
     """Load everything for a receipt, run the check engine, save the results."""
     db = get_db()
     rec = dict(db.execute("SELECT * FROM receipts WHERE id = ?", (receipt_id,)).fetchone())
-    spec, match = find_spec_for_part(rec["part_number"])
-    slip = db.execute("SELECT * FROM packing_slips WHERE id = ?", (rec["packing_slip_id"],)).fetchone() \
-        if rec["packing_slip_id"] else None
+    rec["photo_fields"] = json.loads(rec.get("photo_fields") or "{}")
+    spec, match, _ = find_spec(rec["part_number"], rec.get("chosen_item_number"))
+    names = part_names(rec, spec, match)
+    slip = None
+    if rec["packing_slip_id"]:
+        row = db.execute("SELECT * FROM packing_slips WHERE id = ?", (rec["packing_slip_id"],)).fetchone()
+        if row:
+            slip = dict(row)
+            slip["fields"] = json.loads(slip["fields"] or "{}")
+            slip["line"] = slip_line(slip["fields"], names)
 
     # Certificate: one already in the library for this part + lot is reused.
     # A cert that THIS inspection added to the library is re-checked from the upload each time.
@@ -106,30 +96,34 @@ def evaluate(receipt_id):
             own_cert = dict(row)
         elif row:
             cert = dict(row)
+            cert["fields"] = json.loads(cert["fields"] or "{}")
     if not cert:
-        found = cert_on_file(rec["part_number"], rec["lot_number"], match and match["mfr_part_number"])
+        found = cert_on_file(rec["lot_number"], names)
         if found and found.get("source") != own_tag:
             cert = found
 
     # A certificate someone uploaded straight into the library hasn't been checked against the spec yet:
-    # check its text like a new upload, and link it to this inspection only if it passes.
+    # check it like a new upload, and link it to this inspection only if it passes.
     lib_cert = None
     if cert and cert.get("source") == "library upload":
         lib_cert, cert = cert, None
 
-    cert_text = cert_has_text = None
+    new_cert = None                    # {"text", "fields", "ocr"} of a certificate to check now
     if lib_cert:
-        cert_text = lib_cert.get("raw_text") or ""
-        cert_has_text = len(cert_text.strip()) >= MIN_PDF_TEXT_CHARS
+        new_cert = {"text": lib_cert.get("raw_text") or "", "fields": lib_cert["fields"],
+                    "ocr": bool(lib_cert["fields"].get("ocr"))}
     elif not cert and rec["cert_upload_path"]:
-        cert_text, cert_has_text = extract_text(absolute(rec["cert_upload_path"]))
+        r = read_saved(rec["cert_upload_path"], "cert")
+        new_cert = {"text": r.get("text") or "", "fields": r, "ocr": bool(r.get("ocr") or r.get("engine") == "claude")}
 
     rec["spec_id"] = spec["id"] if spec else None
     prev = previous_receipt(rec)
     results, status, dtype = run_checks({
-        "receipt": rec, "spec": spec, "match": match, "slip": dict(slip) if slip else None,
-        "cert_on_file": cert, "cert_upload_text": cert_text, "cert_upload_has_text": cert_has_text,
+        "receipt": rec, "spec": spec, "match": match, "slip": slip,
+        "cert_on_file": cert, "new_cert": new_cert,
+        "other_part_same_lot": certs_for_lot_other_part(rec["lot_number"], names),
         "previous_photo_hash": prev and prev["photo_hash"],
+        "label": label_findings(spec, rec["photo_fields"], rec.get("photo_text")) if spec else {},
         "confirmations": json.loads(rec["confirmations"] or "{}"),
     })
 
@@ -144,13 +138,15 @@ def evaluate(receipt_id):
         if cert_ok and own_cert:
             cert_id = own_cert["id"]
         elif cert_ok and rec["cert_upload_path"] and rec["lot_number"]:
+            part = (match and match.get("mfr_part_number")) or rec["part_number"]
             cert_id = db.execute(
-                """INSERT INTO certificates
-                   (part_number, lot_number, cert_type, spec_id, pdf_path, raw_text, source, uploaded_by)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                ((match and match["mfr_part_number"]) or rec["part_number"], rec["lot_number"],
-                 "/".join(t for k, t in (("cert_coa", "CoA"), ("cert_coc", "CoC")) if spec and spec.get(k)) or None,
-                 spec and spec["id"], rec["cert_upload_path"], cert_text, own_tag, rec["user_id"])).lastrowid
+                """INSERT INTO certificates (part_number, lot_number, part_key, lot_key, cert_type, spec_id,
+                                             pdf_path, raw_text, fields, source, uploaded_by)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (part, rec["lot_number"], norm(part), norm(rec["lot_number"]), new_cert["fields"].get("cert_type"),
+                 spec and spec["id"], rec["cert_upload_path"], new_cert["text"],
+                 json.dumps({k: v for k, v in new_cert["fields"].items() if k != "text"}),
+                 own_tag, rec["user_id"])).lastrowid
         elif own_cert:
             db.execute("UPDATE receipts SET certificate_id = NULL WHERE id = ?", (receipt_id,))
             db.execute("DELETE FROM certificates WHERE id = ?", (own_cert["id"],))
@@ -176,8 +172,9 @@ def receipt_payload(receipt_id):
     rec["check_results"] = json.loads(rec["check_results"] or "[]")
     rec["confirmations"] = json.loads(rec["confirmations"] or "{}")
     spec = load_spec(rec["spec_id"])
-    rec["spec"] = spec and {k: spec[k] for k in ("id", "item_number", "revision", "status", "category",
-                                                 "item_description", "aql", "special_packaging", "pdf_path")}
+    rec["spec"] = spec and {k: spec[k] for k in ("id", "item_number", "revision", "status", "cert_required",
+                                                 "item_description", "aql", "uom", "special_packaging", "pdf_path")}
+    rec["photo_fields"] = json.loads(rec.get("photo_fields") or "{}")
     prev = previous_receipt(rec)
     rec["previous_receipt"] = prev
     rec["has_slip"] = bool(rec["packing_slip_id"])
@@ -192,7 +189,7 @@ def receipt_payload(receipt_id):
         rec["report_kind"], rec["report"] = "cert_request", certificate_request(rec, spec)
     else:
         rec["report_kind"], rec["report"] = None, None
-    for k in ("photo_hash",):
+    for k in ("photo_hash", "photo_text"):
         rec.pop(k, None)
     return rec
 
@@ -275,42 +272,45 @@ def summary():
 
 @receipts.get("/prefill")
 def prefill():
-    """Everything the app already knows, shown while the inspector types."""
+    """Everything the app already knows, shown while the inspector types (?part= &lot= &po= &spec=)."""
     part = (request.args.get("part") or "").strip()
     lot = (request.args.get("lot") or "").strip()
     po = (request.args.get("po") or "").strip()
-    out = {"spec": None, "match": None, "certificate": None, "slip": None, "last_receipt": None}
+    chosen = (request.args.get("spec") or "").strip() or None
+    out = {"spec": None, "match": None, "candidates": [], "certificate": None, "other_part_same_lot": [],
+           "slip": None, "last_receipt": None}
+    spec = match = None
 
     if part:
-        spec, match = find_spec_for_part(part)
-        if spec:
-            out["spec"] = spec
-            out["match"] = match
-            parts = rows_to_dicts(get_db().execute(
-                "SELECT manufacturer, mfr_part_number, package_size FROM spec_approved_parts WHERE spec_id = ?",
-                (spec["id"],)))
-            out["spec"]["approved_parts"] = parts
+        spec, match, candidates = find_spec(part, chosen)
+        out["spec"], out["match"] = spec, match
+        out["candidates"] = [{"item_number": c["spec"]["item_number"], "revision": c["spec"]["revision"],
+                              "item_description": c["spec"]["item_description"], "by": c["match"]["by"]}
+                             for c in candidates]
         last = get_db().execute(
             """SELECT r.id, r.created_at, r.status, r.lot_number, r.vendor_id, r.buyer_id,
                       r.photo_path IS NOT NULL AS has_photo, v.name AS vendor_name, b.name AS buyer_name
                FROM receipts r LEFT JOIN vendors v ON v.id = r.vendor_id LEFT JOIN buyers b ON b.id = r.buyer_id
-               WHERE r.part_number = ? COLLATE NOCASE
-               ORDER BY r.status = 'passed' AND r.photo_path IS NOT NULL DESC, r.id DESC LIMIT 1""", (part,)).fetchone()
+               WHERE r.part_number = ? COLLATE NOCASE OR (r.spec_id IS NOT NULL AND r.spec_id = ?)
+               ORDER BY r.status = 'passed' AND r.photo_path IS NOT NULL DESC, r.id DESC LIMIT 1""",
+            (part, spec and spec["id"])).fetchone()
         out["last_receipt"] = dict(last) if last else None
         if lot:
-            cert = cert_on_file(part, lot, match and match["mfr_part_number"])
+            names = part_names({"part_number": part}, spec, match)
+            cert = cert_on_file(lot, names)
             if cert:
                 cert.pop("raw_text", None)
                 out["certificate"] = cert
+            out["other_part_same_lot"] = certs_for_lot_other_part(lot, names)
 
     if po:
         slip = latest_slip(po)
         if slip:
-            candidates = [part, out["match"] and out["match"]["mfr_part_number"],
-                          out["spec"] and out["spec"]["item_number"]]
-            ordered, shipped = find_quantities(slip["raw_text"], candidates) if part else (None, None)
+            line = slip_line(slip["fields"], part_names({"part_number": part}, spec, match)) if part else None
             out["slip"] = {"id": slip["id"], "uploaded_at": slip["uploaded_at"], "has_text": bool(slip["has_text"]),
-                           "qty_ordered": ordered, "qty_shipped": shipped}
+                           "lines": slip["fields"].get("lines", []), "line": line,
+                           "qty_ordered": line and line.get("qty_ordered"),
+                           "qty_shipped": line and line.get("qty_shipped")}
     return jsonify(out)
 
 
@@ -386,15 +386,10 @@ def create_receipt():
         exp = to_date(data.get("expiration_date"), "Expiration date")
         dom = to_date(data.get("manufacture_date"), "Date of manufacture")
 
-        # Packing slip: new upload, or the one already on file for this PO
-        slip_id = None
+        # Packing slip: new upload (read now - instant if the form already read it), or the one on file
         upload = files.get("packing_slip")
         if upload and upload.filename:
-            path = save_pdf(upload, "packing_slips", po)
-            text, has_text = extract_text(absolute(path))
-            slip_id = db.execute(
-                "INSERT INTO packing_slips (po_number, pdf_path, raw_text, has_text, uploaded_by) VALUES (?, ?, ?, ?, ?)",
-                (po, path, text, int(has_text), current_user()["id"])).lastrowid
+            slip_id = save_slip(upload, po)
         else:
             slip = latest_slip(po)
             if not slip:
@@ -404,21 +399,26 @@ def create_receipt():
         cur = db.execute(
             """INSERT INTO receipts (user_id, po_number, part_number, lot_number, physical_qty, expiration_date,
                    manufacture_date, sterile, damaged, handling_ok, label_desc_ok, label_other_ok,
-                   slip_qty_ordered, slip_qty_shipped, notes, packing_slip_id, vendor_id, buyer_id)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   slip_qty_ordered, slip_qty_shipped, notes, packing_slip_id, vendor_id, buyer_id,
+                   chosen_item_number)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (current_user()["id"], po, part, (data.get("lot_number") or "").strip().upper() or None, physical,
              exp, dom, sterile, int(bool(data.get("damaged"))),
              int(bool(data.get("handling_ok"))), int(bool(data.get("label_desc_ok"))),
              int(bool(data.get("label_other_ok"))),
              to_int(data.get("slip_qty_ordered")), to_int(data.get("slip_qty_shipped")),
              (data.get("notes") or "").strip() or None, slip_id,
-             to_int(data.get("vendor_id")), to_int(data.get("buyer_id"))))
+             to_int(data.get("vendor_id")), to_int(data.get("buyer_id")),
+             (data.get("chosen_item_number") or "").strip() or None))
         rid = cur.lastrowid
 
         photo_path, photo_hash = save_photo(files.get("photo"), "receipts", rid)
+        photo = read_saved(photo_path, "label") if photo_path else None
         cert_path = save_pdf(files.get("certificate"), "receipts", str(rid))
-        db.execute("UPDATE receipts SET photo_path = ?, photo_hash = ?, cert_upload_path = ? WHERE id = ?",
-                   (photo_path, photo_hash, cert_path, rid))
+        db.execute("""UPDATE receipts SET photo_path = ?, photo_hash = ?, photo_text = ?, photo_fields = ?,
+                      cert_upload_path = ? WHERE id = ?""",
+                   (photo_path, photo_hash, photo and photo.get("text"),
+                    json.dumps({k: v for k, v in (photo or {}).items() if k != "text"}), cert_path, rid))
         db.commit()
     except ValueError as e:
         db.rollback()
@@ -495,11 +495,12 @@ def upload_certificate(receipt_id):
 def recheck_waiting_for_cert(part, lot):
     """After a certificate is added to the library, re-check inspections waiting for that lot."""
     rows = get_db().execute(
-        """SELECT id FROM receipts WHERE status IN ('hold_certificate', 'hold_capa')
-           AND lot_number = ? COLLATE NOCASE""", (lot,)).fetchall()
-    for r in rows:
-        evaluate(r["id"])
-    return len(rows)
+        """SELECT id, lot_number FROM receipts WHERE status IN ('hold_certificate', 'hold_capa', 'needs_confirmation')
+           AND lot_number IS NOT NULL""").fetchall()
+    ids = [r["id"] for r in rows if norm(r["lot_number"]) == norm(lot)]
+    for rid in ids:
+        evaluate(rid)
+    return len(ids)
 
 
 @receipts.post("/<int:receipt_id>/rerun")

@@ -94,6 +94,7 @@ export async function receiptView(id) {
             <figure>${r.previous_receipt ? `<a href="#/receipts/${r.previous_receipt.id}"><img src="/api/receipts/${r.id}/file/previous-photo" alt="previous receipt"></a>` : `<div class="no-photo">No earlier photo</div>`}
               <figcaption>${r.previous_receipt ? `Last passed · ${esc(when(r.previous_receipt.created_at))}` : "Previous receipt"}</figcaption></figure>
           </div>
+          ${photoRead(r.photo_fields)}
         </div>
         <div class="card">
           <h3>Documents</h3>
@@ -168,3 +169,14 @@ async function copy(text, button) {
   button.textContent = "✔ Copied";
   setTimeout(() => (button.textContent = old), 1500);
 }
+
+// What was read from the label on the photo
+function photoRead(p) {
+  const rows = [["Description", p?.description], ["Part #", p?.part_number], ["LNH item #", p?.lnh_item_number],
+    ["Lot", p?.lot_number], ["Manufactured", p?.manufacture_date], ["Expires", p?.expiration_date],
+    ["Sterile", p?.sterile ? "Yes" : null], ["Storage", p?.temperatures?.join(", ")]].filter(([, v]) => v);
+  if (!rows.length) return "";
+  return `<p class="small"><b>Read from the label</b></p><dl class="tight small">
+    ${rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`;
+}
+

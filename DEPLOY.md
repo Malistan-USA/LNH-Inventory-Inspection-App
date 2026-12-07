@@ -19,6 +19,10 @@ To open it from anywhere you need a **server** that is always on, plus a few set
 
 All settings are listed in [.env.example](.env.example).
 
+> **Reading documents:** by default scans are read by OCR on the server itself (needs ~1 GB RAM extra
+> while reading; nothing leaves the network). `DOC_READER=claude` sends documents to Anthropic instead —
+> only with IT/QA approval.
+
 > **Before anything goes online, get IT and QA approval.** Specification sheets and certificates are
 > company documents, and this is a prototype, not a validated system. IT decides where it may run,
 > and may require single sign-on (Microsoft login) instead of app passwords.
