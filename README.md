@@ -68,7 +68,8 @@ Start over with clean demo data: stop the app, then `rm -rf data && python -m se
 Every document (spec sheet, packing slip, certificate, item photo) is read automatically:
 
 - **Text PDFs** are read directly. **Scanned PDFs and photos** go through OCR (RapidOCR) **on this
-  computer** – free, offline, nothing leaves the network. A scanned page takes about 10–15 s; each file is
+  computer** – free, offline, nothing leaves the network. OCR is a separate install (about 400 MB):
+  `pip install -r requirements-ocr.txt`. Without it the app runs normally, but scans must be typed in. A scanned page takes about 10–15 s; each file is
   read once and remembered.
 - **Spec sheet (FQS-0024)**: on *New specification*, choose the PDF and the form is filled in, ticked
   boxes included. Always check it before saving.

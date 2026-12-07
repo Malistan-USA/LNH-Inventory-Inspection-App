@@ -4,8 +4,6 @@ pillow==13.0.0
 ImageHash==4.3.2
 pypdf==7.2.0
 waitress==3.0.2
-# Reading scanned documents (OCR, runs on this computer) - pulls in numpy, opencv and onnxruntime
-rapidocr_onnxruntime==1.4.4
 pypdfium2==5.15.2
 # Optional: read documents with Claude instead (only used when DOC_READER=claude)
 anthropic==2.17.0

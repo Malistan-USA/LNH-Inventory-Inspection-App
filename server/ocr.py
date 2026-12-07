@@ -32,6 +32,15 @@ _engine = None
 _lock = threading.Lock()         # one OCR at a time (it already uses every CPU core)
 
 
+def available():
+    """True when the OCR packages are installed (they are big: a small server may run without them)."""
+    try:
+        import cv2, rapidocr_onnxruntime  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
 def _ocr_engine():
     global _engine
     if _engine is None:
@@ -176,17 +185,23 @@ def read_file(path, max_pages=None, checkboxes=True):
     path = Path(path)
     text_pages = pdf_text_lines(path, max_pages) if is_pdf(path) else [None]
     images = page_images(path, max_pages)
+    can_ocr = available()
     pages = []
     for i, img in enumerate(images):
         lines = text_pages[i] if i < len(text_pages) else None
         used_ocr = lines is None
-        if used_ocr:
+        if used_ocr and not can_ocr:
+            lines = []                       # a scan, but no OCR on this server: nothing can be read
+        elif used_ocr:
             img, lines = upright(img)
         pages.append({
             "width": img.width, "height": img.height, "lines": lines, "ocr": used_ocr,
-            "checkboxes": find_checkboxes(img, lines) if checkboxes else [],
+            "checkboxes": find_checkboxes(img, lines) if checkboxes and can_ocr else [],
         })
-    return {"pages": pages, "ocr": any(p["ocr"] for p in pages)}
+    doc = {"pages": pages, "ocr": any(p["ocr"] for p in pages)}
+    if doc["ocr"] and not can_ocr:
+        doc["no_ocr"] = True
+    return doc
 
 
 def rows(page, tolerance=0.6):

@@ -51,14 +51,17 @@ def read(path, kind, known_parts=(), cache=None):
     doc = cache and cache.get(key)
     if doc is None:
         doc = ocr.read_file(path, checkboxes=kind == "spec")
-        if cache:
+        if cache and not doc.get("no_ocr"):            # read again once OCR is installed
             cache.put(key, doc)
     parser = {"spec": parse_spec, "slip": parse_slip, "cert": parse_cert, "label": parse_label}[kind]
     result = parser(doc, known_parts) if kind in ("slip", "label", "cert") else parser(doc)
     result["text"] = ocr.document_text(doc)
     result["ocr"] = doc["ocr"]
     result["engine"] = "local"
-    if doc["ocr"] and len(result["text"].strip()) < 20:
+    if doc.get("no_ocr"):
+        warnings.append("This is a scan, and scan reading (OCR) is not installed on this server - "
+                        "type the details by hand. See README: Reading documents.")
+    elif doc["ocr"] and len(result["text"].strip()) < 20:
         warnings.append("No text could be read - is the scan blank or very blurry?")
     result["warnings"] = warnings
     return _finish(result, kind, known_parts)
@@ -140,7 +143,7 @@ def _last_day(y, m):
 
 
 def tidy(text):
-    """OCR often drops spaces: 'Chemical,DevitalizationBuffer' -> 'Chemical, Devitalization Buffer'."""
+    """OCR often drops spaces: 'Chemical,SampleBuffer' -> 'Chemical, Sample Buffer'."""
     if not text:
         return text
     t = re.sub(r",(?=\S)", ", ", text)
@@ -184,7 +187,7 @@ LNH_ITEM_RE = re.compile(r"\b\d{2}-\d{4}(?:-\d{2})?\b")
 
 
 def looks_like_part(token):
-    """Part-number shape: groups joined by dashes with a digit in them, e.g. 98-147-CM, 50-0026-02.
+    """Part-number shape: groups joined by dashes with a digit in them, e.g. 91-234-AB, 90-0001-01.
     Not: line numbers (3-1), dates (20-MAR-2027), phone numbers (1-800-492-1110)."""
     t = token.upper().strip(".,;:()")
     if len(t) < 6 or not PART_RE.match(t) or not any(c.isdigit() for c in t):

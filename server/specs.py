@@ -54,7 +54,7 @@ def clean(data):
     out["revision_log"] = json.dumps(log)
 
     if not out["item_number"]:
-        raise ValueError("Item number is required (e.g. 50-0026-02)")
+        raise ValueError("Item number is required (e.g. 90-0001-01)")
     if not out["revision"]:
         raise ValueError("Revision is required (e.g. 10)")
     return out

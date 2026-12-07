@@ -1,0 +1,4 @@
+# Reading SCANNED documents on this computer (OCR). About 400 MB installed - too big for a free
+# PythonAnywhere account. Without it the app still runs; scans just aren't read automatically.
+#   pip install -r requirements-ocr.txt
+rapidocr_onnxruntime==1.4.4

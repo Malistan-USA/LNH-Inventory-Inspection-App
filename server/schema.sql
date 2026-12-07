@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS buyers (
 -- status: current (used for inspections) / superseded (older revision) / retired (no longer used)
 CREATE TABLE IF NOT EXISTS specifications (
     id                      INTEGER PRIMARY KEY,
-    item_number             TEXT NOT NULL,        -- LifeNet Health Item No., e.g. 50-0026-02
+    item_number             TEXT NOT NULL,        -- LifeNet Health Item No., e.g. 90-0001-01
     revision                TEXT NOT NULL,        -- Rev. No., e.g. 10
     status                  TEXT NOT NULL DEFAULT 'current'
         CHECK (status IN ('current', 'superseded', 'retired')),
@@ -124,7 +124,7 @@ CREATE TABLE IF NOT EXISTS spec_approved_parts (
 );
 
 -- Lot-based certificate library: one approved cert per part + lot, reused when the lot returns.
--- part_key / lot_key = the numbers without spaces, dashes or case, so "98-147-CM" finds "98147cm".
+-- part_key / lot_key = the numbers without spaces, dashes or case, so "91-234-AB" finds "91234ab".
 CREATE TABLE IF NOT EXISTS certificates (
     id          INTEGER PRIMARY KEY,
     part_number TEXT NOT NULL,

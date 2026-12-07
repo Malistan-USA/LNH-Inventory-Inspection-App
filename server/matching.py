@@ -1,10 +1,10 @@
 """Finding the right specification, certificate and packing-slip line for an item.
 
 Everything is compared on "keys": the number without spaces, dashes or case, so
-"98-147-CM", "98 147 CM" and "98147cm" are the same part.
+"91-234-AB", "91 234 AB" and "91234ab" are the same part.
 
 Specification:  by the manufacturer's part # (the approved parts on the sheet) or the LNH item #
-                (e.g. 50-0026-02, printed on our labels). Best match wins:
+                (e.g. 90-0001-01, printed on our labels). Best match wins:
                   exact     part # = an approved part #
                   item      part # = the spec's LNH item #
                   prefix    part # = approved part # + up to 4 extra characters (production code) -> confirm

@@ -97,7 +97,7 @@ PROMPTS = {
     "spec": ("This is a LifeNet Health Specification Sheet (form FQS-0024): page 1 the sheet, then usually a "
              "Revision Log page and a Receiving Inspection Log page. Fill every field exactly as printed. "
              "A checkbox field is true only if that box is visibly ticked/checked on the document. "
-             "item_number is the three boxes joined with dashes, e.g. 50-0026-02. cert_required is true if "
+             "item_number is the three boxes joined with dashes, e.g. 90-0001-01. cert_required is true if "
              "'Certification/Documentation Required' is ticked, false if 'NO Certification/Documentation "
              "Required' is ticked, null if neither. cert_must_include = the '-' lines under 'If Certificate is "
              "required, it must include', one per line. cert_additional_info = the 'Additional Information "
@@ -116,7 +116,7 @@ PROMPTS = {
              "signature/reviewed-by/approved-by area. tests = each row of the test results table. ") + COMMON,
     "label": ("This is a photo of a received item. Read the product label (ignore papers or screens in the "
               "background). part_number = the REF / catalog / manufacturer part number; lnh_item_number = a "
-              "LifeNet Health item number like 50-0026-02 if printed; lot_number = LOT; description = the "
+              "LifeNet Health item number like 90-0001-01 if printed; lot_number = LOT; description = the "
               "product name as printed; expiration_date = the expiry (hourglass symbol); manufacture_date = "
               "the date of manufacture (factory symbol); sterile = the label says STERILE; temperatures = "
               "storage temperature limits printed (e.g. ['15°C', '40°C']). ") + COMMON,

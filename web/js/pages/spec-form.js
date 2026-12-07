@@ -46,7 +46,7 @@ export async function specForm({ mode, id }) {
 
       <div class="card full"><h3>Specification sheet</h3>
         <div class="fields">
-          <label>LifeNet Health Item No. * ${text("item_number", s, `required placeholder="50-0026-02" ${mode === "revise" ? "readonly" : ""}`)}</label>
+          <label>LifeNet Health Item No. * ${text("item_number", s, `required placeholder="90-0001-01" ${mode === "revise" ? "readonly" : ""}`)}</label>
           <label>Rev. No. * ${text("revision", s, 'required placeholder="10"')}</label>
           <label>Total no. of pages <small class="muted">(excl. Receiving Inspection Log)</small> ${text("total_pages", s)}</label>
           <label>User Department ${text("user_department", s)}</label>

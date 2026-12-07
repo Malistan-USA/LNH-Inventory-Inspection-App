@@ -19,8 +19,9 @@ To open it from anywhere you need a **server** that is always on, plus a few set
 
 All settings are listed in [.env.example](.env.example).
 
-> **Reading documents:** by default scans are read by OCR on the server itself (needs ~1 GB RAM extra
-> while reading; nothing leaves the network). `DOC_READER=claude` sends documents to Anthropic instead —
+> **Reading documents:** scans are read by OCR on the server itself (`pip install -r requirements-ocr.txt`,
+> about 400 MB disk and ~1 GB RAM while reading; nothing leaves the network). It does not fit a free
+> PythonAnywhere account (512 MB disk); without it the app runs, but scans are typed in by hand. `DOC_READER=claude` sends documents to Anthropic instead —
 > only with IT/QA approval.
 
 > **Before anything goes online, get IT and QA approval.** Specification sheets and certificates are

@@ -76,6 +76,9 @@ def create_app():
         resp.headers.setdefault("Referrer-Policy", "same-origin")
         if resp.mimetype == "application/json":
             resp.headers.setdefault("Cache-Control", "no-store")
+        else:
+            # the browser must ask for the page/JS again each time, so an update is seen right away
+            resp.headers.setdefault("Cache-Control", "no-cache")
         return resp
 
     # Everything else is the JavaScript front end in web/

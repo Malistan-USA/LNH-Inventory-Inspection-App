@@ -23,7 +23,7 @@ class DateTests(unittest.TestCase):
         self.assertEqual(x.all_dates("HBSS  30-JUN-2029  0.00"), [("30-JUN-2029", "2029-06-30")])
 
     def test_part_shapes(self):
-        self.assertTrue(x.looks_like_part("98-147-CX"))
+        self.assertTrue(x.looks_like_part("91-234-AB"))
         self.assertTrue(x.looks_like_part("90-0001-01"))
         for not_part in ("3-1", "20-MAR-2027", "1-800-555-0100", "10mg/L"):
             self.assertFalse(x.looks_like_part(not_part), not_part)
