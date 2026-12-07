@@ -182,10 +182,15 @@ export async function specForm({ mode, id }) {
     try {
       const data = await apiSendForm("POST", "/read/spec", {}, { file });
       const filled = fill(data);
+      const warnings = (data.warnings || []).map((w) => `<br>⚠ ${esc(w)}`).join("");
+      if (!filled) {
+        status.className = "read-status note bad-note";
+        status.innerHTML = `Nothing could be filled from this PDF — please fill the form by hand.${warnings}`;
+        return;
+      }
       status.className = "read-status note ok-note";
-      status.innerHTML = `✔ Filled ${filled} fields from the PDF (${data.engine === "claude" ? "read by Claude" : "read on this computer"}).
-        <b>Check every field against the sheet</b> — fields filled from the PDF are highlighted.
-        ${(data.warnings || []).map((w) => `<br>⚠ ${esc(w)}`).join("")}`;
+      status.innerHTML = `✔ Filled ${filled} fields from the PDF (${data.engine === "claude" ? "read by Claude" : "read on the server"}).
+        <b>Check every field against the sheet</b> — fields filled from the PDF are highlighted.${warnings}`;
     } catch (err) {
       status.className = "read-status note bad-note";
       status.textContent = `Could not read the PDF: ${err.message}. You can still fill the form by hand.`;
