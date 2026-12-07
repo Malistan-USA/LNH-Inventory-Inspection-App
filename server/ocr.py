@@ -32,12 +32,18 @@ _engine = None
 _lock = threading.Lock()         # one OCR at a time (it already uses every CPU core)
 
 
+missing_reason = ""
+
+
 def available():
     """True when the OCR packages are installed (they are big: a small server may run without them)."""
+    global missing_reason
     try:
         import cv2, rapidocr_onnxruntime  # noqa: F401
+        missing_reason = ""
         return True
-    except ImportError:
+    except Exception as e:               # not installed, or installed but broken
+        missing_reason = f"{type(e).__name__}: {e}"
         return False
 
 

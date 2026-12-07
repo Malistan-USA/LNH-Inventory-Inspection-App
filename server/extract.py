@@ -60,7 +60,8 @@ def read(path, kind, known_parts=(), cache=None):
     result["engine"] = "local"
     if doc.get("no_ocr"):
         warnings.append("This is a scan, and scan reading (OCR) is not installed on this server - "
-                        "type the details by hand. See README: Reading documents.")
+                        "type the details by hand. See README: Reading documents."
+                        + (f" (Reason: {ocr.missing_reason})" if ocr.missing_reason else ""))
     elif doc["ocr"] and len(result["text"].strip()) < 20:
         warnings.append("No text could be read - is the scan blank or very blurry?")
     result["warnings"] = warnings
