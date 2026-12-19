@@ -12,8 +12,8 @@ from flask import current_app
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 
-def save_photo(upload, *subfolders):
-    """Save an uploaded image as a JPEG (max 1600 px). Returns (relative path, hash)."""
+def save_photo(upload, *subfolders, name="photo"):
+    """Save an uploaded image as <name>.jpg (max 1600 px). Returns (relative path, hash)."""
     if not upload or not upload.filename:
         return None, None
     try:
@@ -26,7 +26,7 @@ def save_photo(upload, *subfolders):
     data_dir = Path(current_app.config["DATA_DIR"])
     folder = data_dir.joinpath(*map(str, subfolders))
     folder.mkdir(parents=True, exist_ok=True)
-    target = folder / "photo.jpg"
+    target = folder / f"{name}.jpg"
     img.save(target, "JPEG", quality=85)
     return target.relative_to(data_dir).as_posix(), str(imagehash.phash(img))
 

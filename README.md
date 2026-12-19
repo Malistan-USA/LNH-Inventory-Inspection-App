@@ -77,8 +77,46 @@ Every document (spec sheet, packing slip, certificate, item photo) is read autom
   (better on poor scans and handwriting). Documents are then **sent to Anthropic**, so get **IT/QA
   approval first**. Set up the key with `ant auth login   # or set ANTHROPIC_API_KEY`. If Claude fails,
   the app falls back to local OCR and says so.
+- With `DOC_READER=claude`, Claude also does an **AI review** of each inspection (next section).
 - Values read from a scan are never trusted blindly: a check that can't find a value on a scan asks the
   inspector to **confirm** instead of failing.
+
+## AI review (only with `DOC_READER=claude`)
+
+The specification sheet is the reference. The app finds it by part #, turns it into a list of requirements, and
+Claude answers each one from the certificate, the photos (item, outer box, inner bag, hazard label) and what the
+inspector entered: **met / not met / unclear**, with the words it saw.
+
+| Claude says | The app does |
+|---|---|
+| met, only the wording was in doubt ("gamma irradiated" = sterilized) | counts as OK |
+| met, but a fact disagrees (value outside the limit, another lot) | asks the inspector |
+| not met, but the inspector or our own check said OK | asks the inspector |
+| unclear, or the AI did not work | asks the inspector; nothing passes or fails because of it |
+
+Counting, expiration dates and the packing slip are never decided by AI. The AI can be wrong: its evidence is shown on
+the result page. Each new inspection sends its files to Anthropic once and costs API usage; re-runs reuse the answer.
+Without AI, special packaging is ticked or confirmed by the inspector.
+
+## Discrepancies: what to do, quarantine, disposition
+
+- Each problem belongs to one of 12 kinds (damaged, over-shipment, short-shipment, wrong item, part # mismatch,
+  certificate, lot, expiration, specification failure, labeling/packaging, temperature, missing documents). The result
+  page shows the **steps** for it; ticking one records who did it and when.
+- **Quarantine** lists everything not resolved, oldest first. An item leaves the list when it passes or when its final
+  **disposition** (accept, accept with changes, return to vendor) is recorded with the name of who approved it.
+- A certificate with the wrong part #, lot or missing information goes to Purchasing. Only non-conforming material
+  (a value outside the limit, labeling, packaging, a failed technical inspection) asks for a CAPA number.
+- **Procedures** holds the steps. The code has short generic ones, because this repository is public. An admin imports
+  the company's SOP there as a JSON file (format: top of `server/procedures.py`). Keep that file out of git, e.g. in
+  `samples/`.
+
+## Assistant (chat)
+
+The **Ask** button on every page answers questions about inspections, lots, specifications, certificates and procedures.
+It only reads: it can't change or approve anything. Without AI it is a simple helper for numbers and keywords. With
+`DOC_READER=claude`, Claude answers in plain language; questions and the records it looks up are then sent to Anthropic
+(at most 40 questions per person per hour).
 
 ## Accounts and roles
 
@@ -108,6 +146,8 @@ See **[DEPLOY.md](DEPLOY.md)**: production server (`python serve.py`), Docker, s
 | – settings from environment (deployment) | `server/config.py`, `.env.example` |
 | – PDF text, photo comparison | `server/pdftext.py`, `server/photos.py` |
 | – reading documents (OCR, checkboxes, Claude) | `server/ocr.py`, `server/extract.py`, `server/vision.py`, `server/reading.py` |
+| – discrepancy steps, dispositions / chat | `server/procedures.py`, `server/receipts.py` / `server/chat.py` |
+| – AI review against the spec sheet | `server/ai_review.py` |
 | – finding spec / certificate by part # + lot # | `server/matching.py` |
 | – database tables | `server/schema.sql` |
 | JavaScript front end (no build step) | `web/` – one file per page in `web/js/pages/` |

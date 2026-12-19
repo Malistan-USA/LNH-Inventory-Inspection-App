@@ -1,6 +1,6 @@
 -- Receiving Inspection App: database tables (SQLite)
 -- "IF NOT EXISTS" means running this file again never deletes data.
--- Schema version 5: specification = exactly the fields of form FQS-0024; scanned documents are read (OCR).
+-- Schema version 7: discrepancy procedures, steps and dispositions (versions 5 and 6 are updated by db.py).
 
 -- Everyone who can sign in. Anyone can create an account (inspector);
 -- admins add/remove users and manage the specification library.
@@ -178,9 +178,14 @@ CREATE TABLE IF NOT EXISTS receipts (
     manufacture_date    TEXT,                      -- optional
     sterile             TEXT CHECK (sterile IN ('yes', 'no', 'na')),
     damaged             INTEGER NOT NULL DEFAULT 0,
+    leaking             INTEGER,                   -- leaking or wet package (safety first)
+    damaged_qty         INTEGER,
+    damage_notes        TEXT,
+    no_slip             INTEGER,                   -- the shipment came without a packing slip
     handling_ok         INTEGER,                   -- received in the spec's handling conditions
     label_desc_ok       INTEGER,                   -- label description matches the spec
     label_other_ok      INTEGER,                   -- spec's "other label info" is present
+    packaging_ok        INTEGER,                   -- arrived as the spec's "special packaging" requires
     slip_qty_ordered    INTEGER,                   -- from the packing slip line
     slip_qty_shipped    INTEGER,
     notes               TEXT,
@@ -203,6 +208,7 @@ CREATE TABLE IF NOT EXISTS receipts (
 
     -- results
     check_results       TEXT NOT NULL DEFAULT '[]',   -- JSON list of {key, step, name, result, detail}
+    ai_review           TEXT,                      -- JSON {answers, concerns, model} or {error}; NULL = AI off
     confirmations       TEXT NOT NULL DEFAULT '{}',   -- JSON {check key: true (accept) / false (reject)}
     status              TEXT NOT NULL DEFAULT 'in_progress'
         CHECK (status IN ('in_progress', 'needs_confirmation', 'passed', 'discrepancy',
@@ -210,9 +216,56 @@ CREATE TABLE IF NOT EXISTS receipts (
     discrepancy_type    TEXT,
     capa_number         TEXT,
     second_party_result TEXT CHECK (second_party_result IN ('pass', 'fail')),
-    second_party_notes  TEXT
+    second_party_notes  TEXT,
+
+    -- how a discrepancy ended: accept / accept_changes / return / pending (decided by Purchasing or Quality)
+    disposition             TEXT,
+    disposition_approved_by TEXT,
+    disposition_reference   TEXT,
+    disposition_notes       TEXT,
+    disposition_at          TEXT,
+    disposition_user        INTEGER
 );
 
+-- The company's own steps per kind of discrepancy (replaces the generic ones in procedures.py).
+CREATE TABLE IF NOT EXISTS procedures (
+    key         TEXT PRIMARY KEY,
+    title       TEXT NOT NULL,
+    example     TEXT,
+    steps       TEXT NOT NULL,                     -- JSON list
+    reference   TEXT                               -- e.g. the SOP number and revision
+);
+
+-- Handling steps ticked on an inspection. The text is stored: the procedure may change later.
+CREATE TABLE IF NOT EXISTS receipt_steps (
+    receipt_id  INTEGER NOT NULL REFERENCES receipts(id) ON DELETE CASCADE,
+    type        TEXT NOT NULL,
+    step        TEXT NOT NULL,
+    user_id     INTEGER REFERENCES users(id),
+    done_at     TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    PRIMARY KEY (receipt_id, type, step)
+);
+
+-- Who did what on an inspection (never changed or deleted by the app).
+CREATE TABLE IF NOT EXISTS receipt_events (
+    id          INTEGER PRIMARY KEY,
+    receipt_id  INTEGER NOT NULL REFERENCES receipts(id) ON DELETE CASCADE,
+    user_id     INTEGER REFERENCES users(id),
+    at          TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    detail      TEXT NOT NULL
+);
+
+
+-- More photos of an inspection (the main label photo is receipts.photo_path).
+CREATE TABLE IF NOT EXISTS receipt_photos (
+    id          INTEGER PRIMARY KEY,
+    receipt_id  INTEGER NOT NULL REFERENCES receipts(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL CHECK (kind IN ('item', 'packaging')),   -- packaging = outer box, inner bag, hazard label
+    path        TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_events_receipt  ON receipt_events(receipt_id);
+CREATE INDEX IF NOT EXISTS idx_photos_receipt  ON receipt_photos(receipt_id);
 CREATE INDEX IF NOT EXISTS idx_spec_item       ON specifications(item_number);
 CREATE INDEX IF NOT EXISTS idx_parts_number    ON spec_approved_parts(mfr_part_number);
 CREATE INDEX IF NOT EXISTS idx_certs_lot       ON certificates(lot_key);
@@ -223,4 +276,4 @@ CREATE INDEX IF NOT EXISTS idx_receipts_lot    ON receipts(lot_number);
 CREATE INDEX IF NOT EXISTS idx_receipts_po     ON receipts(po_number);
 CREATE INDEX IF NOT EXISTS idx_receipts_status ON receipts(status);
 
-PRAGMA user_version = 5;
+PRAGMA user_version = 7;

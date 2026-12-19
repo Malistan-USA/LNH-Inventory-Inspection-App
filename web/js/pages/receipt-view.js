@@ -1,10 +1,11 @@
 // Result of one inspection: every check, what to do next, and the report.
 import { apiGet, apiPost, apiSendForm, esc, html } from "../api.js";
-import { resultIcon, statusBadge, when } from "../ui.js";
+import { currentUser } from "../auth.js";
+import { DISPOSITION, resultIcon, statusBadge, when } from "../ui.js";
 
 const NEXT = {
   passed: ["All checks passed", "Copy the Final Report into SAP."],
-  discrepancy: ["Discrepancy found", "Open the email draft, review it in Outlook and send it to the buyer and vendor."],
+  discrepancy: ["Discrepancy found", "Hold the item, follow the steps below and tell Purchasing (email draft). Then record what they decided."],
   hold_capa: ["On hold: CAPA", "Open the CAPA in the QA system, enter its number here, and notify the buyer and vendor."],
   hold_certificate: ["Waiting for the certificate", "Ask the vendor for the certificate (email draft below). When it arrives, upload it here — the app checks it right away."],
   hold_second_party: ["On hold: second-party inspection", "Enter the result when QC / the lab reports back."],
@@ -14,7 +15,9 @@ const NEXT = {
 
 export async function receiptView(id) {
   const r = await apiGet(`/receipts/${id}`);
-  const [title, next] = NEXT[r.status] || [r.status, ""];
+  const decided = r.status !== "passed" && ["accept", "accept_changes", "return"].includes(r.disposition);
+  const [title, next] = decided ? [DISPOSITION[r.disposition][0], `Approved by ${r.disposition_approved_by}. The discrepancy is closed.`]
+    : NEXT[r.status] || [r.status, ""];
   const step = (n) => r.check_results.filter((c) => c.step === n);
   const certCheck = r.check_results.find((c) => c.key === "certificate");
   const canUploadCert = r.lot_number && certCheck && ["hold", "fail", "confirm"].includes(certCheck.result);
@@ -33,10 +36,12 @@ export async function receiptView(id) {
         <p class="muted">Inspection #${r.id} · ${esc(r.inspector || "")} · ${esc(when(r.created_at))}
           ${r.spec ? ` · Spec <a href="#/specifications/${r.spec.id}">${esc(r.spec.item_number)} Rev ${esc(r.spec.revision)}</a>` : ""}</p>
       </div>
-      <div class="status-big">${statusBadge(r.status)}</div>
+      <div class="status-big">${statusBadge(r.status, r.disposition)}</div>
     </div>
 
-    <div class="banner banner-${r.status}">
+    ${r.cold && r.status !== "passed" && !decided ? `<div class="note cold"><b>❄ ${r.cold === "frozen" ? "Frozen" : "Refrigerated"} item.</b>
+      Keep it in the ${r.cold === "frozen" ? "frozen" : "refrigerated"} holding area while this is open.</div>` : ""}
+    <div class="banner banner-${decided ? "passed" : r.status}">
       <b>${esc(title)}</b><span>${esc(next)}</span>
     </div>
 
@@ -77,6 +82,17 @@ export async function receiptView(id) {
           <table class="grid checks-table"><tbody>${rows(step(2))}</tbody></table>
         </div>
 
+        ${r.guide.length ? `<div class="card"><h3>What to do</h3>
+          ${r.guide.map((g) => `<div class="steps"><h4>${esc(g.title)} <small class="muted">${esc(g.reference || "")}
+              ${g.hold ? "" : "· nothing is held, but it must be reported"}</small></h4>
+            ${g.steps.map((s) => `<label class="check"><input type="checkbox" data-step="${esc(s.text)}" data-type="${g.type}" ${s.done ? "checked" : ""}>
+              <span>${esc(s.text)}${s.done ? ` <small class="muted">${esc(s.by || "")}, ${esc(when(s.at))}</small>` : ""}</span></label>`).join("")}</div>`).join("")}
+          <p class="msg err step-msg"></p></div>` : ""}
+
+        ${dispositionCard(r, decided)}
+
+        ${aiCard(r.ai_review)}
+
         ${r.report ? `
         <div class="card">
           <div class="card-head"><h3>${{ final: "Final Report", discrepancy: "Discrepancy Report", cert_request: "Certificate request" }[r.report_kind]}</h3>
@@ -94,6 +110,12 @@ export async function receiptView(id) {
             <figure>${r.previous_receipt ? `<a href="#/receipts/${r.previous_receipt.id}"><img src="/api/receipts/${r.id}/file/previous-photo" alt="previous receipt"></a>` : `<div class="no-photo">No earlier photo</div>`}
               <figcaption>${r.previous_receipt ? `Last passed · ${esc(when(r.previous_receipt.created_at))}` : "Previous receipt"}</figcaption></figure>
           </div>
+          ${["item", "packaging"].map((kind) => {
+            const list = r.extra_photos.filter((p) => p.kind === kind);
+            return list.length ? `<p class="small"><b>${kind === "item" ? "More item photos" : "Packaging"}</b></p>
+              <div class="thumbs">${list.map((p) => `<a href="/api/receipts/${r.id}/photos/${p.id}" target="_blank"><img
+                src="/api/receipts/${r.id}/photos/${p.id}" alt="${kind} photo"></a>`).join("")}</div>` : "";
+          }).join("")}
           ${photoRead(r.photo_fields)}
         </div>
         <div class="card">
@@ -120,9 +142,15 @@ export async function receiptView(id) {
             <dt>Buyer</dt><dd>${esc(r.buyer_name || "-")}</dd>
             ${r.capa_number ? `<dt>CAPA</dt><dd><code>${esc(r.capa_number)}</code></dd>` : ""}
             ${r.second_party_result ? `<dt>2nd party</dt><dd>${esc(r.second_party_result)} ${esc(r.second_party_notes || "")}</dd>` : ""}
+            ${r.leaking ? `<dt>Leaking</dt><dd><b class="err">Yes</b></dd>` : ""}
+            ${r.damaged_qty ? `<dt>Damaged qty</dt><dd>${esc(r.damaged_qty)}</dd>` : ""}
+            ${r.damage_notes ? `<dt>Damage</dt><dd>${esc(r.damage_notes)}</dd>` : ""}
+            ${r.no_slip ? `<dt>Packing slip</dt><dd>None in the shipment</dd>` : ""}
             ${r.notes ? `<dt>Notes</dt><dd>${esc(r.notes)}</dd>` : ""}
           </dl>
         </div>
+        ${r.events.length ? `<div class="card"><h3>History</h3><ul class="events">${r.events.map((e) =>
+          `<li>${esc(e.detail)}<br><small class="muted">${esc(e.name || "")}, ${esc(when(e.at))}</small></li>`).join("")}</ul></div>` : ""}
       </aside>
     </div>
   </section>`);
@@ -146,6 +174,28 @@ export async function receiptView(id) {
       copy(r.report, b);
     }
   });
+  el.addEventListener("change", async (e) => {
+    const t = e.target;
+    if (!t.dataset.step) return;
+    t.disabled = true;
+    try {
+      await apiPost(`/receipts/${id}/step`, { type: t.dataset.type, step: t.dataset.step, done: t.checked });
+      await reload();
+    } catch (err) {
+      t.checked = !t.checked;
+      t.disabled = false;
+      el.querySelector(".step-msg").textContent = err.message;
+    }
+  });
+  el.querySelector(".disp-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = e.target.elements;
+    try {
+      await apiPost(`/receipts/${id}/disposition`, { disposition: f.disposition.value, approved_by: f.approved_by.value,
+        reference: f.reference.value, notes: f.notes.value });
+      await reload();
+    } catch (err) { el.querySelector(".disp-msg").textContent = err.message; }
+  });
   el.querySelector(".capa-form")?.addEventListener("submit", (e) => {
     e.preventDefault();
     run(() => apiPost(`/receipts/${id}/capa`, { capa_number: e.target.capa_number.value }));
@@ -168,6 +218,45 @@ async function copy(text, button) {
   const old = button.textContent;
   button.textContent = "✔ Copied";
   setTimeout(() => (button.textContent = old), 1500);
+}
+
+// How the discrepancy ended. Purchasing or Quality decides; the inspector writes it down.
+function dispositionCard(r, decided) {
+  if (r.status === "passed") return "";
+  const recorded = r.disposition ? `<dl class="tight"><dt>Decision</dt><dd><b>${DISPOSITION[r.disposition][0]}</b></dd>
+      ${r.disposition_approved_by ? `<dt>Approved by</dt><dd>${esc(r.disposition_approved_by)}</dd>` : ""}
+      ${r.disposition_reference ? `<dt>Reference</dt><dd>${esc(r.disposition_reference)}</dd>` : ""}
+      ${r.disposition_notes ? `<dt>Notes</dt><dd>${esc(r.disposition_notes)}</dd>` : ""}
+      <dt>Recorded</dt><dd>${esc(when(r.disposition_at))}</dd></dl>` : "";
+  if (decided && currentUser()?.role !== "admin") return `<div class="card"><h3>Disposition</h3>${recorded}</div>`;
+  if (["needs_confirmation", "in_progress"].includes(r.status) && !r.disposition) return "";
+  const options = [["pending", "Pending investigation"], ["accept", "Accept"], ["accept_changes", "Accept with changes"], ["return", "Return to vendor"]];
+  return `<div class="card"><h3>Disposition</h3>${recorded}
+    <p class="muted small">Don't decide this yourself: enter what Purchasing or Quality approved.</p>
+    <form class="disp-form fields">
+      <label>Decision <select name="disposition">${options.map(([v, t]) => `<option value="${v}" ${r.disposition === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+      <label>Approved by <input name="approved_by" value="${esc(r.disposition_approved_by || "")}" placeholder="Purchasing / Quality"></label>
+      <label class="span2">Reference <input name="reference" value="${esc(r.disposition_reference || "")}" placeholder="email, change or return number"></label>
+      <label class="span4">Notes <input name="notes" value="${esc(r.disposition_notes || "")}"></label>
+      <div class="span4"><button>Save disposition</button></div>
+    </form><p class="msg err disp-msg"></p></div>`;
+}
+
+// What the AI answered for each requirement of the spec sheet, with the words it saw
+function aiCard(ai) {
+  if (!ai) return "";
+  if (ai.error) {
+    return `<div class="card"><h3>AI review</h3><p class="note">${esc(ai.error)}. The normal checks above were still done.
+      Press Re-run checks to try again.</p></div>`;
+  }
+  const badge = { met: ["ok", "Met"], not_met: ["bad", "Not met"], unclear: ["warn", "Unclear"] };
+  return `<div class="card"><h3>AI review against the specification sheet</h3>
+    <p class="muted small">Read by ${esc(ai.model)}. The AI can be wrong: compare its evidence with the document or photo.</p>
+    <table class="grid"><thead><tr><th>Spec requires</th><th>Answer</th><th>What the AI saw</th></tr></thead><tbody>
+    ${Object.values(ai.answers).map((a) => `<tr><td>${esc(a.text)}</td>
+      <td><span class="badge ${badge[a.verdict][0]}">${badge[a.verdict][1]}</span></td>
+      <td>${a.evidence ? `“${esc(a.evidence)}” <small class="muted">${esc(a.source)}</small><br>` : ""}
+        <small>${esc(a.explanation)}</small></td></tr>`).join("")}</tbody></table></div>`;
 }
 
 // What was read from the label on the photo

@@ -273,7 +273,7 @@ ul.checks { list-style: none; padding: 0; columns: 2; margin: 0 0 8px; font-size
 .spinner { display: inline-block; width: 13px; height: 13px; margin-right: 6px; vertical-align: -2px;
   border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.doc-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.doc-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .doc { display: flex; flex-direction: column; gap: 6px; padding: 12px; border: 1px dashed var(--line); border-radius: 8px; }
 .doc-status { margin: 0; }
 .slip-lines { margin-top: 14px; overflow-x: auto; }
@@ -283,3 +283,43 @@ ul.checks { list-style: none; padding: 0; columns: 2; margin: 0 0 8px; font-size
 .big-num { font-size: 24px; font-weight: 700; color: var(--navy); }
 ul.checks.two { columns: 2; }
 @media (max-width: 760px) { .doc-grid, .three-col { grid-template-columns: 1fr; } ul.checks.two { columns: 1; } }
+.thumbs { display: flex; flex-wrap: wrap; gap: 6px; }
+.thumbs img { width: 72px; height: 72px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); display: block; }
+
+/* ---------------------------------------------------------------- discrepancies */
+.cold { background: var(--info-bg); color: #17416f; }
+.steps { margin-bottom: 18px; } .steps h4 { margin: 0 0 8px; } .steps .check { align-items: flex-start; margin: 7px 0; }
+.events { list-style: none; margin: 0; padding: 0; font-size: 14px; } .events li { padding: 7px 0; border-bottom: 1px solid var(--line); }
+.events li:last-child { border: 0; }
+.proc { padding-block: 14px; } .proc summary { cursor: pointer; } .proc summary small { margin: 0 8px; }
+.proc li { margin: 5px 0; } .proc form { margin-top: 14px; }
+
+/* ---------------------------------------------------------------- chat */
+.chat { position: fixed; right: 20px; bottom: 20px; z-index: 50; }
+.chat-open { border-radius: 999px; padding: 12px 20px; box-shadow: 0 4px 16px rgba(11, 45, 79, .35); }
+.chat-panel { width: min(390px, calc(100vw - 24px)); height: min(580px, calc(100dvh - 40px)); background: var(--card); border-radius: 14px;
+  box-shadow: 0 8px 40px rgba(11, 45, 79, .35); display: flex; flex-direction: column; overflow: hidden; }
+.chat-panel.hidden { display: none; }
+.chat-panel header { background: var(--navy); color: #fff; display: flex; align-items: center; gap: 6px; padding: 10px 14px; }
+.chat-panel header b { flex: 1; }
+.chat-panel header button { background: none; color: #fff; padding: 4px 8px; font-size: 13px; }
+.chat-log { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; background: var(--bg); }
+.bubble { align-self: flex-start; max-width: 88%; background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+  padding: 9px 12px; font-size: 14.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.bubble.mine { align-self: flex-end; background: var(--navy-3); color: #fff; border: 0; } .bubble.mine a { color: #fff; }
+.bubble small { display: block; color: var(--muted); margin-top: 6px; }
+.chat-ideas { display: flex; flex-wrap: wrap; gap: 6px; }
+.chat-ideas button { background: var(--info-bg); color: var(--info); font-size: 13px; padding: 6px 11px; border-radius: 999px; }
+.chat-panel form { display: flex; gap: 8px; padding: 10px 12px 4px; }
+.chat-panel textarea { flex: 1; resize: none; font-size: 15px; min-height: 42px; }
+.chat-foot { margin: 0; padding: 2px 14px 10px; font-size: 12px; color: var(--muted); }
+
+/* the menu has nine items for an admin: the name is shown as a tooltip on the round icon instead */
+.user-text { display: none; }
+#menu a { padding-left: 8px; padding-right: 8px; }
+@media (max-width: 1360px) {
+  .topbar-inner { height: auto; padding: 10px 16px; flex-wrap: wrap; gap: 10px; }
+  #menu { flex-wrap: wrap; order: 3; flex-basis: 100%; }
+  .user-chip { margin-left: auto; }
+}
+.scroll-x { overflow-x: auto; }

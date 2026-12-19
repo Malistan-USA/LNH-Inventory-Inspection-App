@@ -11,9 +11,18 @@ export const STATUS = {
   in_progress: ["In progress", "muted"],
 };
 
-export function statusBadge(status) {
+// How Purchasing / Quality decided a discrepancy
+export const DISPOSITION = {
+  accept: ["Accepted", "ok"],
+  accept_changes: ["Accepted with changes", "ok"],
+  return: ["Returned to vendor", "muted"],
+  pending: ["Pending investigation", "warn"],
+};
+
+export function statusBadge(status, disposition) {
   const [label, cls] = STATUS[status] || [status, "muted"];
-  return `<span class="badge ${cls}">${esc(label)}</span>`;
+  const d = DISPOSITION[disposition];
+  return `<span class="badge ${cls}">${esc(label)}</span>${d && status !== "passed" ? ` <span class="badge ${d[1]}">${d[0]}</span>` : ""}`;
 }
 
 export const RESULT = {

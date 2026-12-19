@@ -2,6 +2,9 @@
 
 GET  /api/receipts                    search/list (?q=PO, part or lot  &status=  &part=  &limit=)
 GET  /api/receipts/summary            dashboard numbers and hold lists
+GET  /api/receipts/open               quarantine list: everything not resolved yet
+POST /api/receipts/<id>/step          tick a handling step {type, step, done}
+POST /api/receipts/<id>/disposition   how it ended {disposition, approved_by, reference, notes}
 GET  /api/receipts/prefill            what the app already knows (?part= &lot= &po=)
 POST /api/receipts                    new inspection (multipart: data JSON + packing_slip, photo, certificate)
 GET  /api/receipts/<id>               one inspection with check results and reports
@@ -10,21 +13,24 @@ POST /api/receipts/<id>/capa          record the CAPA number {capa_number}
 POST /api/receipts/<id>/second-party  record the 2nd-party result {result: pass|fail, notes}
 POST /api/receipts/<id>/rerun         run all checks again (e.g. after an admin added the spec)
 GET  /api/receipts/<id>/file/<kind>   slip | photo | cert | previous-photo
+GET  /api/receipts/<id>/photos/<n>    one of the extra photos (item / packaging)
 GET  /api/receipts/<id>/email.eml     Outlook draft for a discrepancy
 """
 import json
 from datetime import date
 
-from flask import Blueprint, Response, jsonify, request, send_file
+from flask import Blueprint, Response, current_app, jsonify, request, send_file
 
+from . import ai_review, vision
 from .auth import current_user, login_required
-from .checks import run_checks
+from .checks import cold_storage, run_checks
 from .db import get_db, rows_to_dicts
 from .files import absolute, save_pdf
 from .matching import cert_on_file, certs_for_lot_other_part, find_spec, label_findings, load_spec, slip_line
 from .pdftext import norm
 from .photos import save_photo
-from .reading import read_saved
+from .procedures import DISPOSITIONS, FINAL_DISPOSITIONS, all_procedures
+from .reading import DbCache, read_saved
 from .reports import certificate_request, discrepancy_report, email_draft, final_report
 
 receipts = Blueprint("receipts", __name__)
@@ -71,8 +77,92 @@ def previous_receipt(rec):
     return dict(row) if row else None
 
 
-def evaluate(receipt_id):
-    """Load everything for a receipt, run the check engine, save the results."""
+MAX_EXTRA_PHOTOS = 8
+
+# Not resolved: not passed, and Purchasing/Quality hasn't decided yet
+OPEN = "(r.status != 'passed' AND (r.disposition IS NULL OR r.disposition = 'pending'))"
+
+
+def log_event(receipt_id, detail):
+    """Write down who did what. The caller commits."""
+    get_db().execute("INSERT INTO receipt_events (receipt_id, user_id, detail) VALUES (?, ?, ?)",
+                     (receipt_id, current_user()["id"], detail))
+
+
+def guide(receipt_id, results):
+    """The handling steps for the problems of one inspection, with the ones already done."""
+    types = {}
+    for x in results:
+        if x["result"] in ("fail", "hold") or x.get("notice"):
+            for t in x.get("types") or []:
+                types[t] = types.get(t) or x["result"] != "pass"      # False = only a notice, nothing is held
+    if not types:
+        return []
+    texts = all_procedures()
+    done = {(d["type"], d["step"]): d for d in get_db().execute(
+        """SELECT s.type, s.step, s.done_at, u.name FROM receipt_steps s LEFT JOIN users u ON u.id = s.user_id
+           WHERE s.receipt_id = ?""", (receipt_id,))}
+    out = []
+    for t, hold in types.items():
+        steps = []
+        for text in texts[t]["steps"]:
+            d = done.get((t, text))
+            steps.append({"text": text, "done": bool(d), "by": d and d["name"], "at": d and d["done_at"]})
+        out.append({"type": t, "title": texts[t]["title"], "reference": texts[t]["reference"], "hold": hold, "steps": steps})
+    return out
+
+
+def open_items():
+    """The quarantine list: oldest first, because those need follow-up."""
+    rows = get_db().execute(
+        f"""SELECT r.id, r.created_at, r.po_number, r.part_number, r.lot_number, r.physical_qty, r.status,
+                   r.discrepancy_type, r.capa_number, r.disposition, r.check_results, u.name AS inspector, s.item_number
+            FROM receipts r LEFT JOIN users u ON u.id = r.user_id
+            LEFT JOIN specifications s ON s.id = r.spec_id WHERE {OPEN} ORDER BY r.id""").fetchall()
+    out = []
+    for row in rows:
+        item = dict(row)
+        groups = guide(item["id"], json.loads(item.pop("check_results") or "[]"))
+        item["problems"] = [g["title"] for g in groups]
+        item["steps_total"] = sum(len(g["steps"]) for g in groups)
+        item["steps_done"] = sum(s["done"] for g in groups for s in g["steps"])
+        out.append(item)
+    return out
+
+
+def extra_photos(receipt_id):
+    return rows_to_dicts(get_db().execute(
+        "SELECT id, kind, path FROM receipt_photos WHERE receipt_id = ? ORDER BY id", (receipt_id,)))
+
+
+def run_ai_review(rec, spec, slip, cert_path):
+    """Claude compares everything with the spec sheet (only when DOC_READER=claude).
+    Returns the review, {"error": ...} if it didn't work, or None when there is nothing to review."""
+    if not vision.enabled() or not spec:
+        return None
+    photos = extra_photos(rec["id"])
+    item_photos = [p["path"] for p in photos if p["kind"] == "item"]
+    if rec["photo_path"]:
+        item_photos.insert(0, rec["photo_path"])
+    needs = ai_review.build_requirements(spec, rec, bool(item_photos), bool(cert_path))
+    if not needs:
+        return None
+    files = [("specification sheet (PDF)", spec.get("pdf_path")), ("certificate", cert_path)]
+    files += [(f"item photo {i}", p) for i, p in enumerate(item_photos, 1)]
+    files += [(f"packaging photo {i}", p["path"])
+              for i, p in enumerate((p for p in photos if p["kind"] == "packaging"), 1)]
+    files = [(title, absolute(path)) for title, path in files if path and absolute(path).is_file()]
+    line = (slip or {}).get("line") or {}
+    try:
+        return ai_review.review(spec, {**rec, "slip_description": line.get("description")}, needs, files, DbCache())
+    except Exception as e:                     # no internet, no key, refused ...: the normal checks still run
+        current_app.logger.exception("AI review of inspection %s failed", rec["id"])
+        return {"error": f"The AI review did not work ({type(e).__name__}: {e})"[:300]}
+
+
+def evaluate(receipt_id, retry_ai=True):
+    """Load everything for a receipt, run the check engine, save the results.
+    retry_ai=False: if the AI review failed last time, don't wait for it again (small updates)."""
     db = get_db()
     rec = dict(db.execute("SELECT * FROM receipts WHERE id = ?", (receipt_id,)).fetchone())
     rec["photo_fields"] = json.loads(rec.get("photo_fields") or "{}")
@@ -108,13 +198,19 @@ def evaluate(receipt_id):
     if cert and cert.get("source") == "library upload":
         lib_cert, cert = cert, None
 
+    cert_path = None                   # the certificate to check now
     new_cert = None                    # {"text", "fields", "ocr"} of a certificate to check now
     if lib_cert:
         new_cert = {"text": lib_cert.get("raw_text") or "", "fields": lib_cert["fields"],
                     "ocr": bool(lib_cert["fields"].get("ocr"))}
+        cert_path = lib_cert["pdf_path"]
     elif not cert and rec["cert_upload_path"]:
         r = read_saved(rec["cert_upload_path"], "cert")
         new_cert = {"text": r.get("text") or "", "fields": r, "ocr": bool(r.get("ocr") or r.get("engine") == "claude")}
+        cert_path = rec["cert_upload_path"]
+
+    last = json.loads(rec["ai_review"]) if rec["ai_review"] else {}
+    review = last if last.get("error") and not retry_ai else run_ai_review(rec, spec, slip, cert_path)
 
     rec["spec_id"] = spec["id"] if spec else None
     prev = previous_receipt(rec)
@@ -125,6 +221,7 @@ def evaluate(receipt_id):
         "previous_photo_hash": prev and prev["photo_hash"],
         "label": label_findings(spec, rec["photo_fields"], rec.get("photo_text")) if spec else {},
         "confirmations": json.loads(rec["confirmations"] or "{}"),
+        "ai": review,
     })
 
     # A new certificate that passed (or was accepted) goes into the library for this part + lot;
@@ -153,8 +250,9 @@ def evaluate(receipt_id):
 
     db.execute(
         """UPDATE receipts SET spec_id = ?, certificate_id = ?, check_results = ?, status = ?,
-           discrepancy_type = ?, updated_at = datetime('now', 'localtime') WHERE id = ?""",
-        (rec["spec_id"], cert_id, json.dumps(results), status, dtype, receipt_id))
+           discrepancy_type = ?, ai_review = ?, updated_at = datetime('now', 'localtime') WHERE id = ?""",
+        (rec["spec_id"], cert_id, json.dumps(results), status, dtype,
+         json.dumps(review) if review else None, receipt_id))
     db.commit()
 
 
@@ -175,6 +273,15 @@ def receipt_payload(receipt_id):
     rec["spec"] = spec and {k: spec[k] for k in ("id", "item_number", "revision", "status", "cert_required",
                                                  "item_description", "aql", "uom", "special_packaging", "pdf_path")}
     rec["photo_fields"] = json.loads(rec.get("photo_fields") or "{}")
+    rec["ai_review"] = json.loads(rec["ai_review"]) if rec["ai_review"] else None
+    if rec["ai_review"] and rec["ai_review"].get("answers"):      # a list keeps the order of the requirements
+        rec["ai_review"]["answers"] = list(rec["ai_review"]["answers"].values())
+    rec["extra_photos"] = [{"id": p["id"], "kind": p["kind"]} for p in extra_photos(receipt_id)]
+    rec["guide"] = guide(receipt_id, rec["check_results"])
+    rec["cold"] = cold_storage(spec)
+    rec["events"] = rows_to_dicts(db.execute(
+        """SELECT e.at, e.detail, u.name FROM receipt_events e LEFT JOIN users u ON u.id = e.user_id
+           WHERE e.receipt_id = ? ORDER BY e.id DESC""", (receipt_id,)))
     prev = previous_receipt(rec)
     rec["previous_receipt"] = prev
     rec["has_slip"] = bool(rec["packing_slip_id"])
@@ -183,7 +290,7 @@ def receipt_payload(receipt_id):
     rec["certificate"] = dict(cert) if cert else None
     if rec["status"] == "passed":
         rec["report_kind"], rec["report"] = "final", final_report(rec, rec["check_results"], spec)
-    elif rec["status"] in ("discrepancy", "hold_capa"):
+    elif rec["status"] in ("discrepancy", "hold_capa") or rec["disposition"] in FINAL_DISPOSITIONS:
         rec["report_kind"], rec["report"] = "discrepancy", discrepancy_report(rec, rec["check_results"], spec)
     elif rec["status"] == "hold_certificate":
         rec["report_kind"], rec["report"] = "cert_request", certificate_request(rec, spec)
@@ -219,7 +326,7 @@ def list_receipts():
     part = request.args.get("part")
     limit = min(int(request.args.get("limit", 200)), 1000)
     sql = """SELECT r.id, r.created_at, r.po_number, r.part_number, r.lot_number, r.physical_qty,
-                    r.status, r.discrepancy_type, r.capa_number, r.photo_path IS NOT NULL AS has_photo,
+                    r.status, r.discrepancy_type, r.capa_number, r.disposition, r.photo_path IS NOT NULL AS has_photo,
                     u.name AS inspector, s.item_number, s.revision
              FROM receipts r LEFT JOIN users u ON u.id = r.user_id
              LEFT JOIN specifications s ON s.id = r.spec_id WHERE 1 = 1"""
@@ -237,6 +344,11 @@ def list_receipts():
     sql += " ORDER BY r.id DESC LIMIT ?"
     args.append(limit)
     return jsonify(rows_to_dicts(get_db().execute(sql, args)))
+
+
+@receipts.get("/open")
+def list_open():
+    return jsonify(open_items())
 
 
 @receipts.get("/summary")
@@ -257,11 +369,11 @@ def summary():
         today=today,
         counts=counts,
         total_today=sum(counts.values()),
-        hold_capa=lst("r.status = 'hold_capa'"),
-        hold_second_party=lst("r.status = 'hold_second_party'"),
-        hold_certificate=lst("r.status = 'hold_certificate'"),
-        needs_attention=lst("r.status IN ('needs_confirmation', 'in_progress')"),
-        discrepancies=lst("r.status = 'discrepancy'"),
+        hold_capa=lst(f"r.status = 'hold_capa' AND {OPEN}"),
+        hold_second_party=lst(f"r.status = 'hold_second_party' AND {OPEN}"),
+        hold_certificate=lst(f"r.status = 'hold_certificate' AND {OPEN}"),
+        needs_attention=lst(f"r.status IN ('needs_confirmation', 'in_progress') AND {OPEN}"),
+        discrepancies=lst(f"r.status = 'discrepancy' AND {OPEN}"),
         recent=lst(f"substr(r.created_at, 1, 10) = '{today}'"),
         library=dict(
             specs=db.execute("SELECT COUNT(*) FROM specifications WHERE status = 'current'").fetchone()[0],
@@ -278,12 +390,14 @@ def prefill():
     po = (request.args.get("po") or "").strip()
     chosen = (request.args.get("spec") or "").strip() or None
     out = {"spec": None, "match": None, "candidates": [], "certificate": None, "other_part_same_lot": [],
-           "slip": None, "last_receipt": None}
+           "slip": None, "last_receipt": None, "packaging_required": None, "cold": None}
     spec = match = None
 
     if part:
         spec, match, candidates = find_spec(part, chosen)
         out["spec"], out["match"] = spec, match
+        out["cold"] = cold_storage(spec)
+        out["packaging_required"] = ai_review.packaging_required(spec) if spec else None
         out["candidates"] = [{"item_number": c["spec"]["item_number"], "revision": c["spec"]["revision"],
                               "item_description": c["spec"]["item_description"], "by": c["match"]["by"]}
                              for c in candidates]
@@ -345,6 +459,15 @@ def get_file(receipt_id, kind):
     return send_file(absolute(path), mimetype=mime)
 
 
+@receipts.get("/<int:receipt_id>/photos/<int:photo_id>")
+def get_extra_photo(receipt_id, photo_id):
+    row = get_db().execute("SELECT path FROM receipt_photos WHERE id = ? AND receipt_id = ?",
+                           (photo_id, receipt_id)).fetchone()
+    if not row or not absolute(row["path"]).is_file():
+        return jsonify(error="Photo not found"), 404
+    return send_file(absolute(row["path"]), mimetype="image/jpeg")
+
+
 @receipts.get("/<int:receipt_id>/email.eml")
 def email(receipt_id):
     rec = receipt_payload(receipt_id)
@@ -357,6 +480,7 @@ def email(receipt_id):
         attachments.append((absolute(p), "application/pdf"))
     if rec["photo_path"]:
         attachments.append((absolute(rec["photo_path"]), "image/jpeg"))
+    attachments += [(absolute(p["path"]), "image/jpeg") for p in extra_photos(receipt_id)]
     kind = rec["report_kind"]
     if kind == "cert_request":
         attachments = []                      # the vendor doesn't need our slip/photo to send a cert
@@ -387,21 +511,25 @@ def create_receipt():
         dom = to_date(data.get("manufacture_date"), "Date of manufacture")
 
         # Packing slip: new upload (read now - instant if the form already read it), or the one on file
+        # (or none at all: that is a discrepancy to record, not a reason to stop)
         upload = files.get("packing_slip")
-        if upload and upload.filename:
+        if data.get("no_slip"):
+            slip_id = None
+        elif upload and upload.filename:
             slip_id = save_slip(upload, po)
         else:
             slip = latest_slip(po)
             if not slip:
-                raise ValueError(f"Upload the packing slip - there is none on file for PO {po}")
+                raise ValueError(f"Upload the packing slip - there is none on file for PO {po} - "
+                                 "or tick that the shipment came without one")
             slip_id = slip["id"]
 
         cur = db.execute(
             """INSERT INTO receipts (user_id, po_number, part_number, lot_number, physical_qty, expiration_date,
                    manufacture_date, sterile, damaged, handling_ok, label_desc_ok, label_other_ok,
                    slip_qty_ordered, slip_qty_shipped, notes, packing_slip_id, vendor_id, buyer_id,
-                   chosen_item_number)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   chosen_item_number, packaging_ok, no_slip, leaking, damaged_qty, damage_notes)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (current_user()["id"], po, part, (data.get("lot_number") or "").strip().upper() or None, physical,
              exp, dom, sterile, int(bool(data.get("damaged"))),
              int(bool(data.get("handling_ok"))), int(bool(data.get("label_desc_ok"))),
@@ -409,11 +537,20 @@ def create_receipt():
              to_int(data.get("slip_qty_ordered")), to_int(data.get("slip_qty_shipped")),
              (data.get("notes") or "").strip() or None, slip_id,
              to_int(data.get("vendor_id")), to_int(data.get("buyer_id")),
-             (data.get("chosen_item_number") or "").strip() or None))
+             (data.get("chosen_item_number") or "").strip() or None, int(bool(data.get("packaging_ok"))),
+             int(bool(data.get("no_slip"))), int(bool(data.get("leaking"))), to_int(data.get("damaged_qty")),
+             (data.get("damage_notes") or "").strip() or None))
         rid = cur.lastrowid
 
         photo_path, photo_hash = save_photo(files.get("photo"), "receipts", rid)
         photo = read_saved(photo_path, "label") if photo_path else None
+        extra = [(kind, f) for kind, name in (("item", "item_photos"), ("packaging", "packaging_photos"))
+                 for f in files.getlist(name) if f.filename]
+        if len(extra) > MAX_EXTRA_PHOTOS:
+            raise ValueError(f"At most {MAX_EXTRA_PHOTOS} extra photos per inspection")
+        for n, (kind, f) in enumerate(extra, 1):
+            path, _ = save_photo(f, "receipts", rid, name=f"{kind}-{n}")
+            db.execute("INSERT INTO receipt_photos (receipt_id, kind, path) VALUES (?, ?, ?)", (rid, kind, path))
         cert_path = save_pdf(files.get("certificate"), "receipts", str(rid))
         db.execute("""UPDATE receipts SET photo_path = ?, photo_hash = ?, photo_text = ?, photo_fields = ?,
                       cert_upload_path = ? WHERE id = ?""",
@@ -428,13 +565,13 @@ def create_receipt():
     return jsonify(receipt_payload(rid)), 201
 
 
-def _update(receipt_id, sql, args):
+def _update(receipt_id, sql, args, retry_ai=False):
     db = get_db()
     if not db.execute("SELECT 1 FROM receipts WHERE id = ?", (receipt_id,)).fetchone():
         return jsonify(error="Not found"), 404
     db.execute(sql, args)
     db.commit()
-    evaluate(receipt_id)
+    evaluate(receipt_id, retry_ai)
     return jsonify(receipt_payload(receipt_id))
 
 
@@ -447,6 +584,7 @@ def confirm(receipt_id):
         return jsonify(error="Not found"), 404
     conf = json.loads(row[0] or "{}")
     conf[str(data.get("key"))] = bool(data.get("accept"))
+    log_event(receipt_id, f"{'Accepted' if data.get('accept') else 'Rejected'}: {str(data.get('key')).replace('_', ' ')}")
     return _update(receipt_id, "UPDATE receipts SET confirmations = ? WHERE id = ?", (json.dumps(conf), receipt_id))
 
 
@@ -456,7 +594,66 @@ def set_capa(receipt_id):
     capa = ((request.get_json(silent=True) or {}).get("capa_number") or "").strip()
     if not capa:
         return jsonify(error="Enter the CAPA number"), 400
+    if get_db().execute("SELECT 1 FROM receipts WHERE id = ?", (receipt_id,)).fetchone():
+        log_event(receipt_id, f"CAPA number: {capa}")
     return _update(receipt_id, "UPDATE receipts SET capa_number = ? WHERE id = ?", (capa, receipt_id))
+
+
+@receipts.post("/<int:receipt_id>/step")
+@login_required
+def tick_step(receipt_id):
+    data = request.get_json(silent=True) or {}
+    db = get_db()
+    row = db.execute("SELECT check_results FROM receipts WHERE id = ?", (receipt_id,)).fetchone()
+    if not row:
+        return jsonify(error="Not found"), 404
+    step = (data.get("type"), data.get("step"))
+    if step not in {(g["type"], s["text"]) for g in guide(receipt_id, json.loads(row[0])) for s in g["steps"]}:
+        return jsonify(error="This step does not belong to the inspection any more - reload the page"), 400
+    if data.get("done"):
+        changed = db.execute("INSERT OR IGNORE INTO receipt_steps (receipt_id, type, step, user_id) VALUES (?, ?, ?, ?)",
+                             (receipt_id, *step, current_user()["id"])).rowcount
+    else:
+        changed = db.execute("DELETE FROM receipt_steps WHERE receipt_id = ? AND type = ? AND step = ?",
+                             (receipt_id, *step)).rowcount
+    if changed:
+        log_event(receipt_id, f"{'Done' if data.get('done') else 'Not done after all'}: {step[1]}")
+    db.commit()
+    return jsonify(receipt_payload(receipt_id))
+
+
+@receipts.post("/<int:receipt_id>/disposition")
+@login_required
+def set_disposition(receipt_id):
+    """Write down what Purchasing / Quality decided. The app and the inspector don't decide it themselves,
+    so the name of the person who approved it is required."""
+    data = request.get_json(silent=True) or {}
+    db = get_db()
+    rec = db.execute("SELECT status, disposition FROM receipts WHERE id = ?", (receipt_id,)).fetchone()
+    if not rec:
+        return jsonify(error="Not found"), 404
+    choice = data.get("disposition")
+    approved_by, reference, notes = ((str(data.get(k) or "")).strip() or None for k in ("approved_by", "reference", "notes"))
+    if choice not in DISPOSITIONS:
+        return jsonify(error="Choose a disposition"), 400
+    if rec["status"] == "passed":
+        return jsonify(error="This inspection passed - there is nothing to decide"), 400
+    if rec["disposition"] in FINAL_DISPOSITIONS and current_user()["role"] != "admin":
+        return jsonify(error="A final disposition is recorded already. Only an admin can change it"), 403
+    if choice in FINAL_DISPOSITIONS:
+        if rec["status"] in ("needs_confirmation", "in_progress"):
+            return jsonify(error="First answer the open questions of the checks"), 400
+        if not approved_by:
+            return jsonify(error="Enter who approved it (Purchasing or Quality)"), 400
+        if choice == "accept_changes" and not reference:
+            return jsonify(error="Enter the approved change (document or specification revision)"), 400
+    db.execute("""UPDATE receipts SET disposition = ?, disposition_approved_by = ?, disposition_reference = ?,
+                  disposition_notes = ?, disposition_at = datetime('now', 'localtime'), disposition_user = ? WHERE id = ?""",
+               (choice, approved_by, reference, notes, current_user()["id"], receipt_id))
+    log_event(receipt_id, f"Disposition: {DISPOSITIONS[choice]}" + (f", approved by {approved_by}" if approved_by else "")
+              + (f", reference {reference}" if reference else ""))
+    db.commit()
+    return jsonify(receipt_payload(receipt_id))
 
 
 @receipts.post("/<int:receipt_id>/second-party")
@@ -488,14 +685,15 @@ def upload_certificate(receipt_id):
     # A previous answer about an older (scanned) upload doesn't apply to the new file
     conf = json.loads(rec["confirmations"] or "{}")
     conf.pop("certificate", None)
+    conf.pop("ai_concerns", None)
     return _update(receipt_id, "UPDATE receipts SET cert_upload_path = ?, confirmations = ? WHERE id = ?",
-                   (path, json.dumps(conf), receipt_id))
+                   (path, json.dumps(conf), receipt_id), retry_ai=True)
 
 
 def recheck_waiting_for_cert(part, lot):
     """After a certificate is added to the library, re-check inspections waiting for that lot."""
     rows = get_db().execute(
-        """SELECT id, lot_number FROM receipts WHERE status IN ('hold_certificate', 'hold_capa', 'needs_confirmation')
+        """SELECT id, lot_number FROM receipts WHERE status IN ('hold_certificate', 'hold_capa', 'needs_confirmation', 'discrepancy')
            AND lot_number IS NOT NULL""").fetchall()
     ids = [r["id"] for r in rows if norm(r["lot_number"]) == norm(lot)]
     for rid in ids:
@@ -506,4 +704,4 @@ def recheck_waiting_for_cert(part, lot):
 @receipts.post("/<int:receipt_id>/rerun")
 @login_required
 def rerun(receipt_id):
-    return _update(receipt_id, "SELECT 1", ())
+    return _update(receipt_id, "SELECT 1", (), retry_ai=True)

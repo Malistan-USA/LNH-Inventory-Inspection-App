@@ -34,12 +34,24 @@ export async function inspectionForm() {
               <b>Packing slip</b>
               <input type="file" name="packing_slip" accept="application/pdf">
               <div class="doc-status slip-status muted small">PDF, scanned is fine.</div>
+              <label class="check small"><input type="checkbox" name="no_slip"> No packing slip in the shipment</label>
             </div>
             <div class="doc">
               <b>Item photo</b> <small class="muted">(the label)</small>
               <input type="file" name="photo" accept="image/*">
               <div class="photo-preview hidden"><img alt="photo preview"></div>
               <div class="doc-status photo-status muted small">The label is read: part #, lot, dates, description.</div>
+            </div>
+            <div class="doc">
+              <b>More item photos</b> <small class="muted">(optional: other sides, other labels)</small>
+              <input type="file" name="item_photos" accept="image/*" multiple>
+              <div class="thumbs" data-for="item_photos"></div>
+            </div>
+            <div class="doc">
+              <b>Packaging photos</b> <small class="muted">(outer box, inner bag, hazard label)</small>
+              <input type="file" name="packaging_photos" accept="image/*" multiple>
+              <div class="thumbs" data-for="packaging_photos"></div>
+              <div class="doc-status packaging-status muted small">You can choose several at once.</div>
             </div>
             <div class="doc cert-row">
               <b>Certificate</b> <small class="muted cert-hint">(if the spec needs one and it's not on file)</small>
@@ -80,12 +92,23 @@ export async function inspectionForm() {
           <h3><span class="step-no">3</span> What you see</h3>
           <div class="physical">
             <label class="check danger-check"><input type="checkbox" name="damaged"> Item or packaging is <b>damaged</b></label>
+            <label class="check danger-check"><input type="checkbox" name="leaking"> Package is <b>leaking or wet</b></label>
+            <div class="note bad-note leak-note hidden"><b>Stop.</b> Don't handle a leaking or wet package before you follow the
+              safety procedure (it may be a biohazard).</div>
+            <div class="fields damage-details hidden">
+              <label>Damaged quantity <input name="damaged_qty" type="number" min="0"></label>
+              <label class="span2">What is damaged? <input name="damage_notes" placeholder="crushed box, broken seal…"></label>
+            </div>
             <label class="check handling-row hidden"><input type="checkbox" name="handling_ok">
               <span>Received in the required handling condition: <b class="handling-text"></b></span></label>
             <label class="check desc-row hidden"><input type="checkbox" name="label_desc_ok">
               <span>Label description matches: <b class="desc-text"></b> <small class="evidence desc-evidence"></small></span></label>
             <label class="check other-row hidden"><input type="checkbox" name="label_other_ok">
               <span>Label shows: <b class="other-text"></b> <small class="evidence other-evidence"></small></span></label>
+            <label class="check packaging-row hidden"><input type="checkbox" name="packaging_ok">
+              <span>Arrived packaged as the spec requires: <b class="packaging-text"></b></span></label>
+            <p class="muted small ai-hint ${engine.engine === "claude" ? "" : "hidden"}">Not sure about a line? Leave it unticked:
+              the AI looks for it in your photos and documents when you run the checks.</p>
             <p class="muted small physical-hint">More checkboxes appear here once the app finds the specification.</p>
           </div>
         </div>
@@ -116,9 +139,12 @@ export async function inspectionForm() {
   const form = el.querySelector("form");
   const f = form.elements;
   const found = el.querySelector(".found-body");
+  // Kept in variables: their class names change while a document is being read
+  const [slipStatus, photoStatus, certStatus] = ["slip", "photo", "cert"].map((k) => el.querySelector(`.${k}-status`));
   let lastPrefill = null;
   let slipLines = [];
   let photoRead = null;
+  let shownSpecId = null;               // the spec the checkboxes in step 3 belong to
   let reading = 0;                      // documents still being read
 
   // ---------------------------------------------------------------- filling fields from documents
@@ -195,7 +221,7 @@ export async function inspectionForm() {
   // ---------------------------------------------------------------- packing slip
   f.packing_slip.addEventListener("change", async () => {
     const file = f.packing_slip.files[0];
-    const status = el.querySelector(".slip-status");
+    const status = slipStatus;
     if (!file) return;
     const d = await readDoc("slip", file, status, "packing slip (about 10–15 s per scanned page)");
     if (!d) return;
@@ -246,13 +272,37 @@ export async function inspectionForm() {
     if (e.target.name === "slip_line") selectLine(Number(e.target.value));
   });
 
+  // ---------------------------------------------------------------- damage details, no packing slip
+  for (const name of ["damaged", "leaking"]) {
+    f[name].addEventListener("change", () => {
+      el.querySelector(".damage-details").classList.toggle("hidden", !f.damaged.checked && !f.leaking.checked);
+      el.querySelector(".leak-note").classList.toggle("hidden", !f.leaking.checked);
+    });
+  }
+  f.no_slip.addEventListener("change", () => {
+    f.packing_slip.disabled = f.no_slip.checked;
+    el.querySelector(".slip-lines").classList.toggle("hidden", f.no_slip.checked || !slipLines.length);
+    slipStatus.classList.toggle("hidden", f.no_slip.checked);
+    if (!f.no_slip.checked && lastPrefill) showSlipOnFile(lastPrefill);
+  });
+
+  // ---------------------------------------------------------------- extra photos: just show them
+  for (const name of ["item_photos", "packaging_photos"]) {
+    f[name].addEventListener("change", () => {
+      const box = el.querySelector(`.thumbs[data-for="${name}"]`);
+      box.querySelectorAll("img").forEach((i) => URL.revokeObjectURL(i.src));
+      box.replaceChildren(...[...f[name].files].map((file) =>
+        Object.assign(document.createElement("img"), { src: URL.createObjectURL(file), alt: file.name })));
+    });
+  }
+
   // ---------------------------------------------------------------- photo
   f.photo.addEventListener("change", async () => {
     const file = f.photo.files[0];
     el.querySelector(".photo-preview").classList.toggle("hidden", !file);
     if (!file) return;
     el.querySelector(".photo-preview img").src = URL.createObjectURL(file);
-    const status = el.querySelector(".photo-status");
+    const status = photoStatus;
     const d = await readDoc("label", file, status, "label on the photo");
     if (!d) return;
     photoRead = d;
@@ -264,7 +314,7 @@ export async function inspectionForm() {
     const got = [d.part_number && `part ${d.part_number}`, d.lot_number && `lot ${d.lot_number}`,
                  d.expiration_date && `exp ${d.expiration_date}`, d.sterile && "Sterile",
                  d.description && `“${d.description}”`].filter(Boolean);
-    status.className = "doc-status note ok-note small";
+    status.className = `doc-status note ${got.length ? "ok-note" : ""} small`;
     status.innerHTML = got.length ? `✔ Read ${esc(got.join(", "))}.${warnList(d)}`
       : `Nothing readable on the label — type the details.${warnList(d)}`;
     if (slipLines.length && !el.querySelector("[name=slip_line]:checked")) {
@@ -277,7 +327,7 @@ export async function inspectionForm() {
   // ---------------------------------------------------------------- certificate
   f.certificate.addEventListener("change", async () => {
     const file = f.certificate.files[0];
-    const status = el.querySelector(".cert-status");
+    const status = certStatus;
     if (!file) { status.textContent = ""; return; }
     const d = await readDoc("cert", file, status, "certificate");
     if (!d) return;
@@ -310,8 +360,8 @@ export async function inspectionForm() {
   }
 
   function showSlipOnFile(p) {
-    if (f.packing_slip.files[0]) return;            // a new slip was chosen: its own status is shown
-    const box = el.querySelector(".slip-status");
+    if (f.packing_slip.files[0] || f.no_slip.checked) return;            // a new slip was chosen: its own status is shown
+    const box = slipStatus;
     const po = f.po_number.value.trim();
     if (!po) {
       box.className = "doc-status slip-status muted small";
@@ -329,9 +379,21 @@ export async function inspectionForm() {
   function showSpec(p) {
     const part = f.part_number.value.trim();
     const s = p.spec;
-    toggleRow("handling-row", false);
-    toggleRow("desc-row", false);
-    toggleRow("other-row", false);
+    // Hide all spec rows, then show the ones this spec needs. Ticks belong to one spec: keep them when the
+    // same spec is found again (e.g. the lot # was corrected), clear them when it is another one.
+    const sameSpec = s && s.id === shownSpecId;
+    shownSpecId = s ? s.id : null;
+    for (const cls of ["handling-row", "desc-row", "other-row", "packaging-row"]) {
+      toggleRow(cls, false);
+      if (!sameSpec) {
+        const box = el.querySelector(`.${cls} input`);
+        box.checked = false;
+        delete box.dataset.touched;
+      }
+    }
+    const packStatus = el.querySelector(".packaging-status");
+    packStatus.textContent = "You can choose several at once.";
+    packStatus.className = "doc-status packaging-status muted small";
     el.querySelector(".physical-hint").classList.toggle("hidden", !!s);
 
     if (!part) {
@@ -364,6 +426,13 @@ export async function inspectionForm() {
       evidence("other", "label_other_ok", checks.other);
     }
 
+    if (p.packaging_required) {
+      toggleRow("packaging-row", true);
+      el.querySelector(".packaging-text").textContent = p.packaging_required;
+      packStatus.textContent = `The spec requires: ${p.packaging_required}. Show it in the photos.`;
+      packStatus.className = "doc-status packaging-status note small";
+    }
+
     const labels = LABEL_ITEMS.filter(([k]) => s[k]).map(([, l]) => l);
     const needsCert = s.cert_required === 1;
     let cert = "";
@@ -388,6 +457,8 @@ export async function inspectionForm() {
     found.innerHTML = `
       <div class="spec-chip"><a href="#/specifications/${s.id}" target="_blank"><b>${esc(s.item_number)}</b> Rev ${esc(s.revision)}</a>
         <span class="badge ok">Current</span></div>
+      ${p.cold ? `<div class="note cold"><b>❄ ${p.cold === "frozen" ? "Frozen" : "Refrigerated"} item: inspect it first.</b>
+        If you can't finish now, put it in the ${p.cold === "frozen" ? "frozen" : "refrigerated"} holding area.</div>` : ""}
       <p class="spec-desc">${esc(s.item_description || "")}</p>
       ${choose}
       <dl class="tight">
@@ -430,9 +501,7 @@ export async function inspectionForm() {
   }
 
   function toggleRow(cls, show) {
-    const row = el.querySelector(`.${cls}`);
-    row.classList.toggle("hidden", !show);
-    if (!show) row.querySelector("input").checked = false;
+    el.querySelector(`.${cls}`).classList.toggle("hidden", !show);
   }
 
   function updateButton() {
@@ -445,10 +514,11 @@ export async function inspectionForm() {
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const msg = el.querySelector(".msg");
-    if (!f.packing_slip.files[0] && !lastPrefill?.slip) {
-      msg.textContent = "Choose the packing slip (none on file for this PO).";
+    if (!f.no_slip.checked && !f.packing_slip.files[0] && !lastPrefill?.slip) {
+      msg.textContent = "Choose the packing slip, or tick that the shipment came without one.";
       return;
     }
+    if (!f.damaged.checked && !f.leaking.checked) f.damaged_qty.value = f.damage_notes.value = "";
     const data = {};
     for (const input of form.querySelectorAll("[name]")) {
       if (input.type === "file" || input.name === "slip_line") continue;
@@ -457,10 +527,11 @@ export async function inspectionForm() {
     }
     const button = form.querySelector("button.big");
     button.disabled = true;
-    button.textContent = "Checking…";
+    button.textContent = engine.engine === "claude" ? "Checking with AI… (can take a minute)" : "Checking…";
     try {
       const saved = await apiSendForm("POST", "/receipts", data, {
-        packing_slip: f.packing_slip.files[0], photo: f.photo.files[0], certificate: f.certificate.files[0],
+        packing_slip: f.no_slip.checked ? null : f.packing_slip.files[0], photo: f.photo.files[0], certificate: f.certificate.files[0],
+        item_photos: f.item_photos.files, packaging_photos: f.packaging_photos.files,
       });
       location.hash = `#/receipts/${saved.id}`;
     } catch (err) {

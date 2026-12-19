@@ -35,7 +35,7 @@ export async function history() {
         <td>${esc(r.lot_number || "-")}</td><td>${esc(r.physical_qty)}</td>
         <td>${r.item_number ? `${esc(r.item_number)} <small class="muted">Rev ${esc(r.revision)}</small>` : ""}</td>
         <td>${esc(r.inspector || "")}</td>
-        <td>${statusBadge(r.status)}${r.discrepancy_type ? `<br><small class="muted">${esc(r.discrepancy_type)}</small>` : ""}</td></tr>`).join("")
+        <td>${statusBadge(r.status, r.disposition)}${r.discrepancy_type ? `<br><small class="muted">${esc(r.discrepancy_type)}</small>` : ""}</td></tr>`).join("")
       : emptyRow(9, "No inspections found");
   }
 

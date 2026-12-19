@@ -15,12 +15,14 @@ import secrets
 from datetime import timedelta
 from pathlib import Path
 
-from flask import Flask, send_from_directory
+from flask import Flask, jsonify, request, send_from_directory
 
 from .api import api
-from .auth import auth
+from .auth import auth, current_user
 from .certs import certs
+from .chat import chat
 from .db import close_db, init_db
+from .procedures import procedures
 from .reading import reading
 from .receipts import receipts
 from .specs import specs
@@ -68,6 +70,16 @@ def create_app():
     app.register_blueprint(certs, url_prefix="/api/certificates")
     app.register_blueprint(reading, url_prefix="/api/read")
     app.register_blueprint(api, url_prefix="/api")
+    app.register_blueprint(procedures, url_prefix="/api/procedures")
+    app.register_blueprint(chat, url_prefix="/api/chat")
+
+    @app.before_request
+    def sign_in_first():
+        """Every API address needs a signed-in user, except signing in itself."""
+        path = request.path
+        if path.startswith("/api/") and not path.startswith("/api/auth/") and path != "/api/health" \
+                and not current_user():
+            return jsonify(error="Please sign in"), 401
 
     @app.after_request
     def security_headers(resp):

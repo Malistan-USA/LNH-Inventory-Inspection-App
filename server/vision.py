@@ -141,6 +141,11 @@ def _content_block(path):
 
 def extract(path, kind):
     """Ask Claude to read the file. Returns a dict shaped like the kind's schema. Raises on any failure."""
+    return ask([_content_block(path), {"type": "text", "text": PROMPTS[kind]}], SCHEMAS[kind])
+
+
+def ask(content, schema):
+    """Send files + a question; Claude must answer with JSON that fits the schema."""
     import anthropic                       # imported here so the app runs without it when the feature is off
 
     client = anthropic.Anthropic(timeout=180, max_retries=2)
@@ -151,8 +156,8 @@ def extract(path, kind):
         betas=["server-side-fallback-2026-07-01"],
         fallbacks="default",
         output_config={"effort": "medium",
-                       "format": {"type": "json_schema", "schema": SCHEMAS[kind]}},
-        messages=[{"role": "user", "content": [_content_block(path), {"type": "text", "text": PROMPTS[kind]}]}],
+                       "format": {"type": "json_schema", "schema": schema}},
+        messages=[{"role": "user", "content": content}],
     )
     if response.stop_reason == "refusal":
         raise RuntimeError("the request was declined")

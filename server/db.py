@@ -9,7 +9,7 @@ from pathlib import Path
 from flask import current_app, g
 
 SCHEMA = Path(__file__).with_name("schema.sql")
-SCHEMA_VERSION = 5     # bump when schema.sql changes in a way old databases can't use
+SCHEMA_VERSION = 7     # bump when schema.sql changes in a way old databases can't use
 
 
 def connect(db_path):
@@ -35,6 +35,17 @@ def init_db(db_path):
     conn = connect(db_path)
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     has_tables = conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table'").fetchone()[0]
+    if has_tables and 5 <= version < SCHEMA_VERSION:      # 6 and 7 only add columns: keep the data
+        have = {row["name"] for row in conn.execute("PRAGMA table_info(receipts)")}
+        for column, kind in (
+                ("packaging_ok", "INTEGER"), ("ai_review", "TEXT"),
+                ("no_slip", "INTEGER"), ("leaking", "INTEGER"), ("damaged_qty", "INTEGER"), ("damage_notes", "TEXT"),
+                ("disposition", "TEXT"), ("disposition_approved_by", "TEXT"), ("disposition_reference", "TEXT"),
+                ("disposition_notes", "TEXT"), ("disposition_at", "TEXT"), ("disposition_user", "INTEGER")):
+            if column not in have:
+                conn.execute(f"ALTER TABLE receipts ADD COLUMN {column} {kind}")
+        conn.commit()
+        version = SCHEMA_VERSION
     if has_tables and version < SCHEMA_VERSION:
         conn.close()
         raise SystemExit(

@@ -11,7 +11,7 @@ from .db import get_db, rows_to_dicts
 api = Blueprint("api", __name__)
 
 TABLES = ["users", "vendors", "buyers", "specifications", "spec_approved_parts",
-          "certificates", "packing_slips", "receipts", "document_cache"]
+          "certificates", "packing_slips", "receipts", "document_cache", "procedures", "receipt_steps", "receipt_events"]
 
 
 @api.get("/health")

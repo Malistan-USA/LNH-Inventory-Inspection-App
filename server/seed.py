@@ -120,7 +120,8 @@ def demo_inspections():
         return body
 
     good_cert = lambda part, lot: docs.certificate(part, lot, [("Sterility", "Pass", "Pass")])
-    sterile_item = dict(sterile="yes", handling_ok=True, label_desc_ok=True, label_other_ok=True)
+    sterile_item = dict(sterile="yes", handling_ok=True, label_desc_ok=True, label_other_ok=True,
+                        packaging_ok=True)
 
     # 1. New lot, everything correct -> Passed (certificate is checked and stored)
     inspect(dict(po_number="4500000101", part_number="SMP100", lot_number="L1001", physical_qty=10,

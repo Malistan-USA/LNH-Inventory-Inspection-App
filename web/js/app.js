@@ -5,11 +5,14 @@ import { esc } from "./api.js";
 import { currentUser, isAdmin, loadUser, signOut } from "./auth.js";
 import { account } from "./pages/account.js";
 import { certificates } from "./pages/certificates.js";
+import { closeChat, openChat } from "./chat.js";
 import { contacts } from "./pages/contacts.js";
 import { dashboard } from "./pages/dashboard.js";
 import { history } from "./pages/history.js";
 import { inspectionForm } from "./pages/inspection-form.js";
 import { login } from "./pages/login.js";
+import { procedures } from "./pages/procedures.js";
+import { quarantine } from "./pages/quarantine.js";
 import { receiptView } from "./pages/receipt-view.js";
 import { resetPage } from "./pages/reset.js";
 import { specForm } from "./pages/spec-form.js";
@@ -22,6 +25,8 @@ const routes = [
   ["/new-inspection", inspectionForm],
   ["/receipts/:id", ({ id }) => receiptView(id)],
   ["/history", history],
+  ["/quarantine", quarantine],
+  ["/procedures", procedures],
   ["/specifications", specList],
   ["/specifications/new", () => specForm({ mode: "new" })],
   ["/specifications/:id", ({ id }) => specView(id)],
@@ -55,6 +60,8 @@ async function render() {
   document.getElementById("menu").classList.toggle("hidden", !signedIn);
   document.getElementById("user-chip").classList.toggle("hidden", !signedIn);
 
+  if (signedIn) openChat(); else closeChat();
+
   const goHome = () => { location.hash = "#/dashboard"; render(); };
   if (location.hash.startsWith("#/reset")) {          // reset / invitation link works signed in or out
     main.replaceChildren(await resetPage(goHome));
@@ -66,6 +73,7 @@ async function render() {
   }
   const u = currentUser();
   document.getElementById("who").textContent = u.name;
+  document.querySelector("#user-chip .me").title = `${u.name} (${u.role}) - my account`;
   document.getElementById("role").textContent = u.role === "admin" ? "Admin" : "Inspector";
   document.getElementById("avatar").textContent = u.name.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
   document.querySelectorAll(".admin-only").forEach((el) => el.classList.toggle("hidden", !isAdmin()));
@@ -91,6 +99,7 @@ async function render() {
 }
 
 document.getElementById("signout").addEventListener("click", async () => {
+  closeChat();
   await signOut();
   location.hash = "";
   render();

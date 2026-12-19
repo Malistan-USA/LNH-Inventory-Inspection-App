@@ -3,6 +3,8 @@ from email.message import EmailMessage
 from email.utils import formatdate
 from pathlib import Path
 
+from .procedures import DISPOSITIONS
+
 ORG = "LifeNet Health"
 
 RESULT_WORD = {"pass": "OK", "na": "N/A", "fail": "FAIL", "confirm": "CHECK", "hold": "PENDING"}
@@ -32,10 +34,12 @@ def final_report(rec, results, spec):
         "",
         _line("Specification version", f"Rev {spec['revision']}  OK" if spec else "N/A"),
         _line("Receiving (PO, part, qty, damage)", "OK"),
+        *[f"  Note: {x['detail']}" for x in results if x.get("notice")],
         _line("Expiration", word("expiration", rec.get("expiration_date") or "")),
         _line("Storage", word("storage", storage or "")),
         _line("Certificate", word("certificate", cert_extra)),
         _line("Labeling", word("labeling")),
+        _line("Special packaging", word("packaging")),
         _line("Approved part number", word("approved_part")),
         _line("CAPA", "No CAPA" if not rec.get("capa_number") else rec["capa_number"]),
         _line("Technical inspection", word("second_party")),
@@ -60,6 +64,13 @@ def discrepancy_report(rec, results, spec):
     ]
     if rec.get("capa_number"):
         lines.append(f"CAPA number:    {rec['capa_number']}")
+    if rec.get("disposition"):
+        lines.append(f"Disposition:    {DISPOSITIONS[rec['disposition']]}"
+                     + (f", approved by {rec['disposition_approved_by']}" if rec.get("disposition_approved_by") else "")
+                     + (f", reference {rec['disposition_reference']}" if rec.get("disposition_reference") else "")
+                     + f" ({rec['disposition_at'][:10]})")
+        if rec.get("disposition_notes"):
+            lines.append(f"                {rec['disposition_notes']}")
     lines += ["", "Issues found:"]
     lines += [f"  - {x['name']}: {x['detail']}" for x in problems] or ["  - (none)"]
     lines += ["", f"Inspected by: {rec.get('inspector') or '-'}   Date: {rec['created_at'][:10]}   Receipt #{rec['id']}"]
