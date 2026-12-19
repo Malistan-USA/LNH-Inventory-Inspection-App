@@ -51,6 +51,17 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(self.kind("second_party", s=s, r=receipt(second_party_result="fail")),
                          ("fail", ["spec_failure"], "hold_capa"))
 
+    def test_unread_photo_is_not_a_missing_label(self):
+        s = spec(label_manufacture_date=1)
+        r = receipt(label_desc_ok=0, photo_hash="0" * 16, photo_fields={"warnings": ["OCR is off"]})
+        res, status, _ = run(r, s=s)
+        self.assertEqual((res["labeling"]["result"], status), ("confirm", "needs_confirmation"))
+        for words in ("NOT READ", "OCR is off", "date of manufacture, item description"):
+            self.assertIn(words, res["labeling"]["detail"])
+        self.assertIn("not found on the photo", run({**r, "photo_text": "ABC100 LOT L1 STERILE"}, s=s)[0]["labeling"]["detail"])
+        self.assertEqual(run(r, s=s, confirmations={"labeling": False})[1], "hold_capa")       # rejected by the inspector
+        self.assertEqual(run({**r, "sterile": "no"}, s=s)[0]["labeling"]["result"], "fail")     # said so explicitly
+
     def test_damage_details(self):
         res, status, _ = run(receipt(leaking=1, damaged_qty=3, damage_notes="wet box"))
         self.assertIn("safety", res["damage"]["detail"])
@@ -138,6 +149,21 @@ class AppTests(unittest.TestCase):
         self.assertNotIn(rid, [x["id"] for x in self.user.get("/api/receipts/open").json])
         self.assertEqual(self.user.post(url, json={"disposition": "accept", "approved_by": "me"}).status_code, 403)
         self.assertEqual(self.admin.post(url, json={"disposition": "pending"}).status_code, 200)
+
+    def test_unread_slip_says_so_and_is_read_again(self):
+        unread = {"text": "", "ocr": True, "warnings": ["OCR is not installed"], "lines": []}
+        files = {"packing_slip": (io.BytesIO(b"%PDF-1.4 scan"), "s.pdf")}
+        data = {"po_number": "4500000888", "part_number": "ZZ-999", "lot_number": "LOT88", "physical_qty": 5}
+        slip = lambda r: next(c for c in r["check_results"] if c["key"] == "slip_po")
+        with mock.patch("server.receipts.read_saved", return_value=unread):
+            r = self.user.post("/api/receipts", data={"data": json.dumps(data), **files}, content_type="multipart/form-data").json
+        self.assertEqual(slip(r)["result"], "confirm")
+        self.assertIn("NOT READ", slip(r)["detail"])
+        self.assertIn("OCR is not installed", slip(r)["detail"])
+        ok = {"text": "Customer PO 4500000888 ZZ-999 qty 5", "ocr": True, "po_number": "4500000888", "warnings": [], "lines": []}
+        with mock.patch("server.receipts.read_saved", return_value=ok):
+            r = self.user.post(f"/api/receipts/{r['id']}/rerun").json
+        self.assertEqual(slip(r)["result"], "pass")
 
     def test_procedures(self):
         good = {"reference": "SOP-TEST", "procedures": {"lot": {"title": "Lot", "steps": ["Step A", " "]}}}

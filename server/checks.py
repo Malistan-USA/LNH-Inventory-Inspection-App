@@ -74,6 +74,12 @@ TYPES = {"slip_po": ["documents"], "slip_part": ["wrong_item"], "slip_lot": ["lo
 TYPE_WORDS = {"part_mismatch": "part number mismatch", "certificate": "incorrect certificate", "lot": "wrong lot"}
 
 
+def not_read(what, fields):
+    """The text for a file nothing was read from, with the reason."""
+    why = " ".join((fields or {}).get("warnings") or [])
+    return f"NOT READ: the app got no text from the {what}. " + (f"Reason: {why} " if why else "")
+
+
 def run_checks(ctx, today=None):
     """ctx keys: receipt, spec, match, slip (with fields + line), cert_on_file, new_cert {text, fields, ocr},
     other_part_same_lot, previous_photo_hash, label (photo vs spec findings), confirmations,
@@ -100,7 +106,8 @@ def run_checks(ctx, today=None):
               "No packing slip on file for this PO", "discrepancy:missing packing slip")
     elif not slip["has_text"]:
         c.add("slip_po", 1, "PO on packing slip", "confirm",
-              f"The packing slip could not be read - check that it shows PO {r['po_number']}", "discrepancy:wrong PO")
+              not_read("packing slip", slip.get("fields"))
+              + f"Open it and check that it shows PO {r['po_number']}", "discrepancy:wrong PO")
     elif found_in(slip["raw_text"], r["po_number"], slip_ocr):
         c.add("slip_po", 1, "PO on packing slip", "pass", f"PO {r['po_number']} found on the packing slip")
     elif slip_ocr:
@@ -121,7 +128,8 @@ def run_checks(ctx, today=None):
                   + (f" ({line['description']})" if line and line.get("description") else ""))
         elif not slip["has_text"] or slip_ocr:
             c.add("slip_part", 1, "Part # vs packing slip", "confirm",
-                  f"{part} not found in the scanned slip - check that it lists it", "discrepancy:miss-ship")
+                  f"{part} not found in the scanned slip - check that it lists it" if slip["has_text"] else
+                  f"NOT READ: open the packing slip and check that it lists {part}", "discrepancy:miss-ship")
         else:
             c.add("slip_part", 1, "Part # vs packing slip", "fail",
                   f"Neither {', '.join(names)} appears on the packing slip", "discrepancy:miss-ship")
@@ -341,6 +349,10 @@ def labeling(c, r, spec, label, names, ai=None):
         return
     photo = r.get("photo_fields") or {}
     missing, doubts, seen_by_ai = [], [], []
+    # Not entered, and nobody saw it on the photo. A photo can be unread, blurred or show another side, so that
+    # doesn't prove the label lacks it: the inspector looks. Only their answer (or the AI's) makes it a failure.
+    unsure = []
+    has_photo = bool(r.get("photo_hash"))
 
     # Values the inspector types. The AI may SEE one that was not typed, but then the inspector must look:
     # without the value, the expiration and lot checks didn't run.
@@ -355,6 +367,8 @@ def labeling(c, r, spec, label, names, ai=None):
                 doubts.append(f"{name} {r[field]} was entered, but the AI disagrees: {seen}")
         elif verdict == "met":
             doubts.append(f"{name} was not entered, but the AI sees {seen}")
+        elif has_photo and verdict != "not_met":
+            unsure.append(name)
         else:
             missing.append(name)
 
@@ -372,7 +386,9 @@ def labeling(c, r, spec, label, names, ai=None):
         else:
             said_no = key == "label_sterile" and r.get("sterile") == "no"
             state, text = combine("ok" if ok else "wrong" if said_no else "missing", name, ai, key)
-        if state in ("missing", "wrong"):
+        if state == "missing" and has_photo and ai_answer(ai, key)[0] is None:
+            unsure.append(name)
+        elif state in ("missing", "wrong"):
             missing.append(text)
         elif state == "doubt":
             doubts.append(text)
@@ -389,6 +405,10 @@ def labeling(c, r, spec, label, names, ai=None):
     if photo.get("lot_number") and r.get("lot_number") and fuzzy(photo["lot_number"]) != fuzzy(r["lot_number"]) \
             and ai_answer(ai, "lot_match")[0] != "met":
         doubts.append(f"photo shows lot {photo['lot_number']}, entered {r['lot_number']}")
+
+    if unsure:
+        doubts.insert(0, ("not entered, and not found on the photo: " if (r.get("photo_text") or "").strip() else
+                          not_read("photo", photo) + "Look at the label yourself for: ") + ", ".join(unsure))
 
     required_any = any(spec.get(k) for k in ("label_expiration", "label_mfr_lot", "label_manufacture_date",
                                               "label_sterile", "label_desc_general", "label_mfr_part", "label_other"))
@@ -428,7 +448,7 @@ def certificate(c, ctx, r, spec, names):
     if len(text.strip()) < 20:
         if not (ai or {}).get("answers"):
             c.add("certificate", 2, "Certificate", "confirm",
-                  "The certificate could not be read - check it shows the part #, lot # and: "
+                  not_read("certificate", fields) + "Open it and check that it shows the part #, lot # and: "
                   + (spec.get("cert_additional_info") or "required info").replace("\n", "; "), "capa")
             return
         is_ocr = True                       # our reader saw nothing, so "not found" proves nothing

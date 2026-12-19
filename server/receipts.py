@@ -48,17 +48,40 @@ def latest_slip(po):
     return slip
 
 
+def slip_values(result):
+    """What is stored of a packing slip that was read: (raw_text, has_text, ocr, fields)."""
+    text = result.get("text") or ""
+    return (text, int(len(text.strip()) >= 20), int(bool(result.get("ocr") or result.get("engine") == "claude")),
+            json.dumps({"po_number": result.get("po_number"), "lines": result.get("lines", []),
+                        "warnings": result.get("warnings", [])}))
+
+
+def photo_values(photo):
+    return (photo or {}).get("text"), json.dumps({k: v for k, v in (photo or {}).items() if k != "text"})
+
+
+def read_again(rec):
+    """Files that could not be read earlier (AI or OCR was off then) get another try."""
+    db = get_db()
+    slip = db.execute("SELECT * FROM packing_slips WHERE id = ?", (rec["packing_slip_id"],)).fetchone()
+    if slip and not slip["has_text"] and slip["pdf_path"] and absolute(slip["pdf_path"]).is_file():
+        db.execute("UPDATE packing_slips SET raw_text = ?, has_text = ?, ocr = ?, fields = ? WHERE id = ?",
+                   (*slip_values(read_saved(slip["pdf_path"], "slip")), slip["id"]))
+    if rec["photo_path"] and not (rec["photo_text"] or "").strip() and absolute(rec["photo_path"]).is_file():
+        rec["photo_text"], rec["photo_fields"] = photo_values(read_saved(rec["photo_path"], "label"))
+        db.execute("UPDATE receipts SET photo_text = ?, photo_fields = ? WHERE id = ?",
+                   (rec["photo_text"], rec["photo_fields"], rec["id"]))
+    db.commit()
+
+
 def save_slip(upload, po):
     """Save a packing slip PDF, read it (OCR for scans) and return its id."""
     path = save_pdf(upload, "packing_slips", po)
     result = read_saved(path, "slip")
-    text = result.get("text") or ""
     return get_db().execute(
         """INSERT INTO packing_slips (po_number, pdf_path, raw_text, has_text, ocr, fields, uploaded_by)
            VALUES (?, ?, ?, ?, ?, ?, ?)""",
-        (po, path, text, int(len(text.strip()) >= 20), int(bool(result.get("ocr") or result.get("engine") == "claude")),
-         json.dumps({"po_number": result.get("po_number"), "lines": result.get("lines", [])}),
-         current_user()["id"])).lastrowid
+        (po, path, *slip_values(result), current_user()["id"])).lastrowid
 
 
 def part_names(rec, spec, match):
@@ -165,6 +188,8 @@ def evaluate(receipt_id, retry_ai=True):
     retry_ai=False: if the AI review failed last time, don't wait for it again (small updates)."""
     db = get_db()
     rec = dict(db.execute("SELECT * FROM receipts WHERE id = ?", (receipt_id,)).fetchone())
+    if retry_ai:
+        read_again(rec)
     rec["photo_fields"] = json.loads(rec.get("photo_fields") or "{}")
     spec, match, _ = find_spec(rec["part_number"], rec.get("chosen_item_number"))
     names = part_names(rec, spec, match)
@@ -554,8 +579,7 @@ def create_receipt():
         cert_path = save_pdf(files.get("certificate"), "receipts", str(rid))
         db.execute("""UPDATE receipts SET photo_path = ?, photo_hash = ?, photo_text = ?, photo_fields = ?,
                       cert_upload_path = ? WHERE id = ?""",
-                   (photo_path, photo_hash, photo and photo.get("text"),
-                    json.dumps({k: v for k, v in (photo or {}).items() if k != "text"}), cert_path, rid))
+                   (photo_path, photo_hash, *photo_values(photo), cert_path, rid))
         db.commit()
     except ValueError as e:
         db.rollback()
